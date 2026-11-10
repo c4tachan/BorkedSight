@@ -1,0 +1,15 @@
+[Unit]
+Description=StellarMatium - Stellarium goto with guide-scope plate-solve centering
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stellarmate
+WorkingDirectory=/home/stellarmate/StellarMatium
+ExecStart=/usr/bin/python3 -m stellarmatium -c /home/stellarmate/StellarMatium/config.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

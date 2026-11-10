@@ -1,0 +1,39 @@
+{
+  "indi":   { "host": "localhost", "port": 7624 },
+
+  "mount":  {
+    "device": "EQMod Mount",
+    "correction_mode": "offset",
+    "settle_s": 2.0,
+    "min_altitude_deg": 5
+  },
+
+  "camera": {
+    "device": "SV905",
+    "exposure_s": 2.0,
+    "binning": 1,
+    "numbers": {}
+  },
+
+  "optics": {
+    "focal_length_mm": 120,
+    "pixel_size_um": 3.75
+  },
+
+  "solver": {
+    "type": "astap",
+    "executable": null,
+    "database_dir": null,
+    "search_radius_deg": [8, 30]
+  },
+
+  "centering": {
+    "auto_center": true,
+    "tolerance_arcsec": 45,
+    "max_iterations": 5
+  },
+
+  "lx200": { "host": "0.0.0.0", "port": 4030, "epoch": "jnow" },
+  "web":   { "host": "0.0.0.0", "port": 8095 },
+  "data_dir": "~/.local/share/stellarmatium"
+}

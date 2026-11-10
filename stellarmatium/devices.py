@@ -1,0 +1,317 @@
+"""Mount and camera wrappers over standard INDI properties."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from .coords import separation_deg
+from .indi import ALERT, BUSY, IndiClient, IndiError
+
+log = logging.getLogger(__name__)
+
+
+class DeviceError(RuntimeError):
+    pass
+
+
+def _pick_device(client: IndiClient, required_prop: str, wanted: str | None, kind: str) -> str:
+    candidates = client.devices_with(required_prop)
+    if wanted:
+        exact = [d for d in candidates if d == wanted]
+        if exact:
+            return exact[0]
+        partial = [d for d in candidates if wanted.lower() in d.lower()]
+        if len(partial) == 1:
+            return partial[0]
+        if len(partial) > 1:
+            raise DeviceError(f"{kind} name {wanted!r} matches several devices: {partial}")
+        raise DeviceError(f"no {kind} matching {wanted!r}; INDI has: {candidates or client.devices()}")
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise DeviceError(f"no {kind} found on the INDI server (devices: {client.devices()})")
+    raise DeviceError(f"several {kind}s found ({candidates}); set the device name in the config")
+
+
+async def _ensure_connected(client: IndiClient, device: str, timeout: float = 30.0) -> None:
+    prop = client.get(device, "CONNECTION")
+    if prop and prop.elements.get("CONNECT"):
+        return
+    log.info("Connecting INDI device %s", device)
+    await client.send_switch(device, "CONNECTION", "CONNECT")
+    try:
+        await client.wait_for(lambda: (p := client.get(device, "CONNECTION")) is not None
+                              and p.elements.get("CONNECT") and p.state != BUSY, timeout)
+    except asyncio.TimeoutError:
+        raise DeviceError(f"{device} did not connect within {timeout:.0f} s") from None
+
+
+class Mount:
+    """Equatorial mount via INDI (EQMod and any standard INDI telescope driver)."""
+
+    def __init__(self, client: IndiClient, cfg: dict):
+        self.client = client
+        self.cfg = cfg
+        self.device: str | None = None
+
+    async def resolve(self) -> str:
+        if self.device is None or self.client.get(self.device, "EQUATORIAL_EOD_COORD") is None:
+            self.device = _pick_device(self.client, "EQUATORIAL_EOD_COORD", self.cfg.get("device"), "mount")
+            log.info("Using mount %s", self.device)
+        await _ensure_connected(self.client, self.device)
+        return self.device
+
+    def _prop(self, name: str):
+        return self.client.get(self.device, name) if self.device else None
+
+    @property
+    def available(self) -> bool:
+        return self._prop("EQUATORIAL_EOD_COORD") is not None
+
+    def position(self) -> tuple[float, float] | None:
+        """Mount's own belief of where it points, JNow (RA h, Dec deg)."""
+        p = self._prop("EQUATORIAL_EOD_COORD")
+        if not p:
+            return None
+        return p.elements.get("RA"), p.elements.get("DEC")
+
+    def is_slewing(self) -> bool:
+        p = self._prop("EQUATORIAL_EOD_COORD")
+        return bool(p and p.state == BUSY)
+
+    def pier_side(self) -> str | None:
+        p = self._prop("TELESCOPE_PIER_SIDE")
+        if not p:
+            return None
+        if p.elements.get("PIER_EAST"):
+            return "east"
+        if p.elements.get("PIER_WEST"):
+            return "west"
+        return None
+
+    def site(self) -> tuple[float, float] | None:
+        """(latitude, east longitude) in degrees, if the driver knows it."""
+        p = self._prop("GEOGRAPHIC_COORD")
+        if not p:
+            return None
+        lat, lon = p.elements.get("LAT"), p.elements.get("LONG")
+        if lat is None or lon is None:
+            return None
+        return lat, (lon + 180.0) % 360.0 - 180.0
+
+    async def _set_coord_mode(self, mode: str) -> None:
+        p = self._prop("ON_COORD_SET")
+        if p is None:
+            raise DeviceError("mount has no ON_COORD_SET property")
+        if mode not in p.elements:
+            raise DeviceError(f"mount does not support {mode} in ON_COORD_SET")
+        if not p.elements.get(mode):
+            await self.client.send_switch(self.device, "ON_COORD_SET", mode)
+            await self.client.wait_for(lambda: p.elements.get(mode) and p.state != BUSY, 10)
+
+    async def _send_coords(self, ra_h: float, dec: float, timeout: float, expect_motion: bool = True) -> None:
+        p = self._prop("EQUATORIAL_EOD_COORD")
+        gen0 = p.generation
+        seen_busy = False
+        loop = asyncio.get_running_loop()
+        grace_until = loop.time() + float(self.cfg.get("slew_start_grace_s", 3.0))
+
+        def finished():
+            # Position updates stream in constantly, so an "Ok" may be a stale periodic
+            # update sent before the driver even started our slew - and centering moves are
+            # tiny, so "already close to target" proves nothing. Require that the slew was
+            # seen to start; only drivers that never report Busy fall back to the grace timer.
+            nonlocal seen_busy
+            if p.generation <= gen0:
+                return False
+            if p.state == BUSY:
+                seen_busy = True
+                return False
+            if p.state == ALERT or seen_busy:
+                return True
+            if not expect_motion:
+                # A sync never goes Busy. Drivers process commands in order, so returning on
+                # a stale Ok is harmless: anything we send next is handled after the sync.
+                return True
+            if loop.time() < grace_until:
+                return False
+            pos = (p.elements.get("RA"), p.elements.get("DEC"))
+            return separation_deg(pos[0], pos[1], ra_h, dec) < 0.05
+
+        await self.client.send_number(self.device, "EQUATORIAL_EOD_COORD", {"RA": ra_h, "DEC": dec})
+        try:
+            await self.client.wait_for(finished, timeout)
+        except asyncio.TimeoutError:
+            raise DeviceError(f"mount did not finish within {timeout:.0f} s") from None
+        if p.state == ALERT:
+            raise DeviceError("mount reported an error (Alert) - check limits / park state")
+
+    async def goto(self, ra_h: float, dec: float) -> None:
+        await self.resolve()
+        mode = "TRACK" if "TRACK" in (self._prop("ON_COORD_SET").elements or {}) else "SLEW"
+        await self._set_coord_mode(mode)
+        log.info("Mount goto RA %.5fh Dec %+.4f", ra_h, dec)
+        await self._send_coords(ra_h, dec, float(self.cfg.get("slew_timeout_s", 300)))
+
+    async def sync(self, ra_h: float, dec: float) -> None:
+        await self.resolve()
+        await self._set_coord_mode("SYNC")
+        try:
+            log.info("Mount sync RA %.5fh Dec %+.4f", ra_h, dec)
+            await self._send_coords(ra_h, dec, 20, expect_motion=False)
+        finally:
+            await self._set_coord_mode("TRACK" if "TRACK" in self._prop("ON_COORD_SET").elements else "SLEW")
+
+    async def abort(self) -> None:
+        if self._prop("TELESCOPE_ABORT_MOTION"):
+            await self.client.send_switch(self.device, "TELESCOPE_ABORT_MOTION", "ABORT")
+
+    async def move(self, direction: str, start: bool) -> None:
+        """direction in n/s/e/w; start=False stops motion on that axis."""
+        prop, elem = {"n": ("TELESCOPE_MOTION_NS", "MOTION_NORTH"),
+                      "s": ("TELESCOPE_MOTION_NS", "MOTION_SOUTH"),
+                      "e": ("TELESCOPE_MOTION_WE", "MOTION_EAST"),
+                      "w": ("TELESCOPE_MOTION_WE", "MOTION_WEST")}[direction]
+        if not self._prop(prop):
+            return
+        await self.client.send_switch(self.device, prop, {elem: start} if start else
+                                      {k: False for k in self._prop(prop).element_order})
+
+    async def set_slew_rate(self, fraction: float) -> None:
+        """fraction 0 (slowest) .. 1 (fastest), mapped onto the driver's TELESCOPE_SLEW_RATE list."""
+        p = self._prop("TELESCOPE_SLEW_RATE")
+        if not p or not p.element_order:
+            return
+        idx = round(fraction * (len(p.element_order) - 1))
+        await self.client.send_switch(self.device, "TELESCOPE_SLEW_RATE", p.element_order[idx])
+
+
+class Camera:
+    """Guide camera via the standard INDI CCD interface."""
+
+    def __init__(self, client: IndiClient, cfg: dict):
+        self.client = client
+        self.cfg = cfg
+        self.device: str | None = None
+        self._prepared = False
+
+    async def resolve(self) -> str:
+        if self.device is None or self.client.get(self.device, "CCD_EXPOSURE") is None:
+            self.device = _pick_device(self.client, "CCD_EXPOSURE", self.cfg.get("device"), "camera")
+            self._prepared = False
+            log.info("Using camera %s", self.device)
+        await _ensure_connected(self.client, self.device)
+        if not self._prepared:
+            await self._prepare()
+        return self.device
+
+    def _prop(self, name: str):
+        return self.client.get(self.device, name) if self.device else None
+
+    async def _prepare(self) -> None:
+        dev = self.device
+        await self.client.wait_for(lambda: self._prop("CCD1") is not None, 15)
+        await self.client.enable_blob(dev, "CCD1", "Also")
+        up = self._prop("UPLOAD_MODE")
+        if up and up.elements.get("UPLOAD_LOCAL"):
+            await self.client.send_switch(dev, "UPLOAD_MODE", "UPLOAD_CLIENT")
+        ft = self._prop("CCD_FRAME_TYPE")
+        if ft and not ft.elements.get("FRAME_LIGHT"):
+            await self.client.send_switch(dev, "CCD_FRAME_TYPE", "FRAME_LIGHT")
+        binning = int(self.cfg.get("binning", 1))
+        if self._prop("CCD_BINNING"):
+            await self.client.send_number(dev, "CCD_BINNING", {"HOR_BIN": binning, "VER_BIN": binning})
+        # Free-form extras, e.g. {"CCD_CONTROLS": {"Gain": 30}}
+        for prop_name, values in (self.cfg.get("numbers") or {}).items():
+            if self._prop(prop_name):
+                await self.client.send_number(dev, prop_name, values)
+            else:
+                log.warning("Camera has no number property %s (skipped)", prop_name)
+        for prop_name, on in (self.cfg.get("switches") or {}).items():
+            if self._prop(prop_name):
+                await self.client.send_switch(dev, prop_name, on)
+            else:
+                log.warning("Camera has no switch property %s (skipped)", prop_name)
+        self._prepared = True
+
+    async def expose(self, seconds: float | None = None) -> bytes:
+        """Take one frame and return the FITS bytes, recovering from stuck exposures."""
+        seconds = float(seconds or self.cfg.get("exposure_s", 2.0))
+        retries = int(self.cfg.get("retries", 2))
+        last_err: Exception | None = None
+        for attempt in range(retries + 1):
+            try:
+                await self.resolve()
+                return await self._expose_once(seconds)
+            except (DeviceError, IndiError, asyncio.TimeoutError) as e:
+                last_err = e
+                log.warning("Exposure attempt %d failed: %s", attempt + 1, e)
+                await self._abort_quietly()
+                if attempt >= 1:
+                    await self.reconnect()
+        raise DeviceError(f"camera failed after {retries + 1} attempts: {last_err}")
+
+    async def _expose_once(self, seconds: float) -> bytes:
+        dev = self.device
+        exp = self._prop("CCD_EXPOSURE")
+        blob = self._prop("CCD1")
+        if exp.state == BUSY:
+            # Either another client (guiding?) is exposing, or a previous exposure hung.
+            log.info("Camera busy - waiting briefly")
+            try:
+                await self.client.wait_for(lambda: exp.state != BUSY,
+                                           float(self.cfg.get("busy_wait_s", 10)))
+            except asyncio.TimeoutError:
+                log.warning("Camera still busy; aborting the stale exposure and continuing")
+                await self._abort_quietly()
+        gen0 = blob.generation
+        await self.client.send_number(dev, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": seconds})
+        timeout = seconds + float(self.cfg.get("timeout_margin_s", 20))
+
+        def done():
+            if blob.generation > gen0:
+                return "blob"
+            if exp.state == ALERT:
+                return "alert"
+            return None
+
+        try:
+            result = await self.client.wait_for(done, timeout)
+        except asyncio.TimeoutError:
+            raise DeviceError(f"no image within {timeout:.0f} s") from None
+        if result == "alert":
+            raise DeviceError("camera reported an exposure error (Alert)")
+        value = blob.elements.get("CCD1")
+        if value is None or not value.data:
+            raise DeviceError("camera sent an empty image")
+        if "fits" not in value.format.lower():
+            raise DeviceError(f"camera sent {value.format!r}, expected FITS (set the driver to FITS)")
+        return value.data
+
+    async def _abort_quietly(self) -> None:
+        try:
+            if self._prop("CCD_ABORT_EXPOSURE"):
+                await self.client.send_switch(self.device, "CCD_ABORT_EXPOSURE", "ABORT")
+                await asyncio.sleep(1)
+        except Exception as e:
+            log.debug("abort failed: %s", e)
+
+    async def reconnect(self) -> None:
+        """Power-cycle the driver connection; clears most stuck-SDK states."""
+        if not self.device:
+            return
+        log.warning("Reconnecting camera %s", self.device)
+        try:
+            await self.client.send_switch(self.device, "CONNECTION", "DISCONNECT")
+            await self.client.wait_for(
+                lambda: (p := self._prop("CONNECTION")) is not None and p.elements.get("DISCONNECT")
+                and p.state != BUSY, 15)
+        except Exception as e:
+            log.warning("disconnect did not complete cleanly: %s", e)
+        await asyncio.sleep(2)
+        self._prepared = False
+        try:
+            await self.resolve()
+        except Exception as e:
+            log.warning("camera reconnect failed: %s", e)

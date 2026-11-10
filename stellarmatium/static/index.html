@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StellarMatium</title>
+<style>
+  /* Night-vision palette: red on black only. */
+  :root { --bg:#000; --panel:#140000; --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
+  h1 { font-size: 18px; margin: 4px 0 12px; letter-spacing: .04em; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 8px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .state { font-size: 22px; font-weight: 600; color: var(--hi); }
+  .detail { color: var(--fg); min-height: 1.4em; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0 0; }
+  dt { color: var(--dim); } dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button { background: #000; color: var(--fg); border: 1px solid var(--fg); border-radius: 8px;
+           padding: 12px 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:active { background: var(--line); }
+  button.danger { border-color: var(--hi); color: var(--hi); grid-column: 1 / -1; }
+  button.quiet { border-color: var(--dim); color: var(--dim); font-weight: 400; }
+  input { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px;
+          padding: 10px; font: inherit; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  img { width: 100%; border-radius: 6px; filter: sepia(1) saturate(6) hue-rotate(-50deg) brightness(.8); display: none; }
+  ol { margin: 0 0 10px; padding-left: 20px; color: var(--dim); }
+  #log { font: 12px/1.35 ui-monospace, monospace; color: var(--dim); max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+  .err { color: var(--hi); }
+</style>
+</head>
+<body>
+<main>
+  <h1>StellarMatium</h1>
+
+  <section>
+    <div class="state" id="state">connecting…</div>
+    <div class="detail" id="detail"></div>
+    <dl>
+      <dt>Target</dt><dd id="target">–</dd>
+      <dt>Pointing</dt><dd id="pointing">–</dd>
+      <dt>Last solve</dt><dd id="last">–</dd>
+      <dt>Pier side</dt><dd id="pier">–</dd>
+      <dt>Offset</dt><dd id="offset">–</dd>
+      <dt>Boresight</dt><dd id="bore">–</dd>
+      <dt>Devices</dt><dd id="devices">–</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Actions</h2>
+    <div class="buttons">
+      <button onclick="act('center')">Center target</button>
+      <button onclick="act('solve')">Solve here</button>
+      <button class="danger" onclick="act('abort')">Abort / stop mount</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Calibrate guide scope</h2>
+    <ol>
+      <li>Go to a bright star from Stellarium.</li>
+      <li>Center it in the <b>main</b> scope (eyepiece or camera) with the arrow buttons.</li>
+      <li>Press Calibrate. Repeat only if the guide scope is remounted.</li>
+    </ol>
+    <div class="buttons">
+      <button onclick="act('calibrate')">Calibrate on target</button>
+      <button class="quiet" onclick="if(confirm('Forget the boresight calibration?')) act('clear-calibration')">Clear calibration</button>
+      <button class="quiet" onclick="act('clear-offsets')">Clear pointing offsets</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Manual coordinates (J2000)</h2>
+    <div class="row">
+      <input id="ra" placeholder="RA  05:35:17" autocomplete="off">
+      <input id="dec" placeholder="Dec -05:23:28" autocomplete="off">
+    </div>
+    <div class="buttons">
+      <button onclick="act('goto', coords())">Goto + center</button>
+      <button onclick="act('calibrate', coords())">Calibrate on these</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Last guide frame</h2>
+    <img id="preview" alt="Last guide frame with boresight cross and target circle">
+    <div id="nopreview" class="detail">No preview (needs numpy + Pillow on the Pi).</div>
+  </section>
+
+  <section>
+    <h2>Log</h2>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let lastSolveTime = 0;
+
+function coords() { return { ra: $('ra').value, dec: $('dec').value, epoch: 'j2000' }; }
+
+async function act(name, body) {
+  try {
+    const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
+    const j = await r.json();
+    if (!j.ok && j.error) alert(j.error);
+  } catch (e) { alert('Request failed: ' + e); }
+  refresh();
+}
+
+const pos = p => p ? `${p.ra_str}  ${p.dec_str}` : '–';
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch('/api/status')).json(); }
+  catch (e) { $('state').textContent = 'offline'; $('detail').textContent = String(e); return; }
+  $('state').textContent = s.state + (s.busy ? ' …' : '');
+  $('detail').textContent = s.detail || '';
+  $('target').textContent = s.target ? `${pos(s.target)}${s.target.label ? '  (' + s.target.label + ')' : ''}` : '–';
+  $('pointing').textContent = pos(s.pointing);
+  $('pier').textContent = s.pier_side || 'unknown';
+  const off = Object.entries(s.offsets_arcmin || {}).map(([k, v]) => `${k}: RA ${v[0]}′ Dec ${v[1]}′`).join(', ');
+  $('offset').textContent = off || 'none (mode: ' + s.mode + ')';
+  $('bore').textContent = s.boresight
+    ? `(${s.boresight.x.toFixed(1)}, ${s.boresight.y.toFixed(1)}) on ${s.boresight.width}×${s.boresight.height}${s.boresight.reference ? ' – ' + s.boresight.reference : ''}`
+    : 'not calibrated (using image center)';
+  const L = s.last;
+  $('last').textContent = L
+    ? `${L.error_arcsec != null ? L.error_arcsec + '″ off, ' : ''}${L.pixel_scale_arcsec}″/px, ${L.solve_s}s solve`
+    : '–';
+  const i = s.indi || {};
+  $('devices').innerHTML = i.connected
+    ? `mount: ${i.mount || '?'}<br>camera: ${i.camera || '?'}`
+    : '<span class="err">INDI server not connected</span>';
+  $('log').textContent = (s.events || []).slice().reverse()
+    .map(e => new Date(e.t * 1000).toLocaleTimeString() + '  ' + e.msg).join('\n');
+  if (L && L.time !== lastSolveTime) {
+    lastSolveTime = L.time;
+    const img = $('preview');
+    img.onload = () => { img.style.display = 'block'; $('nopreview').style.display = 'none'; };
+    img.src = '/preview.jpg?t=' + L.time;
+  }
+}
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

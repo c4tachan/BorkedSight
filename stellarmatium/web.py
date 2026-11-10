@@ -1,0 +1,110 @@
+"""Tiny dependency-free HTTP server: status JSON, a few POST actions, and a control page."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+from .coords import j2000_to_jnow, parse_sexagesimal
+
+log = logging.getLogger(__name__)
+
+PAGE = Path(__file__).with_name("static") / "index.html"
+
+
+class WebServer:
+    def __init__(self, controller, indi, host: str, port: int, preview_path: Path):
+        self.ctl, self.indi, self.host, self.port = controller, indi, host, port
+        self.preview_path = Path(preview_path)
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._handle, self.host, self.port)
+        log.info("Web UI on http://%s:%s/", self.host, self.port)
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+            lines = head.decode("latin-1").split("\r\n")
+            method, target, _ = lines[0].split(" ", 2)
+            headers = {k.strip().lower(): v.strip() for k, v in
+                       (ln.split(":", 1) for ln in lines[1:] if ":" in ln)}
+            length = int(headers.get("content-length", 0) or 0)
+            body = await reader.readexactly(length) if length else b""
+            status, ctype, payload = await self._route(method, target.split("?", 1)[0], body)
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError,
+                ConnectionError, ValueError):
+            writer.close()
+            return
+        except Exception as e:
+            log.exception("web handler error")
+            status, ctype, payload = 500, "application/json", json.dumps({"error": str(e)}).encode()
+        reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 500: "Server Error"}.get(status, "")
+        writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n"
+                     f"Content-Length: {len(payload)}\r\nCache-Control: no-store\r\n"
+                     f"Connection: close\r\n\r\n".encode() + payload)
+        try:
+            await writer.drain()
+        except ConnectionError:
+            pass  # phone locked its screen / dropped Wi-Fi mid-request
+        finally:
+            writer.close()
+
+    async def _route(self, method: str, path: str, body: bytes):
+        if method == "GET" and path in ("/", "/index.html"):
+            return 200, "text/html; charset=utf-8", PAGE.read_bytes()
+        if method == "GET" and path == "/api/status":
+            st = self.ctl.status()
+            st["indi"] = {"connected": self.indi.connected, "devices": self.indi.devices(),
+                          "mount": self.ctl.mount.device, "camera": self.ctl.camera.device,
+                          "messages": self.indi.messages[-10:]}
+            return _json(st)
+        if method == "GET" and path == "/preview.jpg":
+            if self.preview_path.exists():
+                return 200, "image/jpeg", self.preview_path.read_bytes()
+            return 404, "text/plain", b"no preview yet"
+        if method != "POST" or not path.startswith("/api/"):
+            return 404, "text/plain", b"not found"
+
+        try:
+            return await self._action(path[5:], json.loads(body or b"{}"))
+        except (ValueError, KeyError) as e:
+            return _json({"ok": False, "error": f"bad request: {e}"}, 400)
+
+    async def _action(self, action: str, args: dict):
+        err = None
+        if action == "goto":
+            ra, dec = _coords(args)
+            err = self.ctl.goto(ra, dec, label=args.get("label", "manual"))
+        elif action == "center":
+            err = self.ctl.center()
+        elif action == "solve":
+            self.ctl.solve_here()
+        elif action == "calibrate":
+            ref = _coords(args) if args.get("ra") else None
+            err = self.ctl.calibrate(ref, args.get("label", ""))
+        elif action == "abort":
+            await self.ctl.abort()
+        elif action == "clear-offsets":
+            self.ctl.clear_offsets()
+        elif action == "clear-calibration":
+            self.ctl.clear_calibration()
+        else:
+            return 404, "text/plain", b"unknown action"
+        return _json({"ok": err is None, "error": err}, 200 if err is None else 400)
+
+
+def _coords(args: dict) -> tuple[float, float]:
+    """RA/Dec from a request, as JNow. Accepts sexagesimal or decimal; epoch defaults to J2000."""
+    ra = parse_sexagesimal(str(args["ra"]))
+    dec = parse_sexagesimal(str(args["dec"]))
+    if str(args.get("ra_unit", "hours")).startswith("deg"):
+        ra /= 15.0
+    if str(args.get("epoch", "j2000")).lower() == "j2000":
+        return j2000_to_jnow(ra, dec)
+    return ra, dec
+
+
+def _json(obj, status: int = 200):
+    return status, "application/json", json.dumps(obj).encode()
