@@ -61,7 +61,53 @@ async def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
     return proc.returncode, out.decode(errors="replace")
 
 
-class AstapSolver:
+FOV_HELP = "field of view unknown - set optics.focal_length_mm (guide scope) in the config"
+
+
+class _ScaleMemory:
+    """Field-of-view hints for the solver.
+
+    Solvers are far more reliable with a field-of-view hint: with ASTAP's "auto" a
+    0.25 deg test image went from a 3 s solve to no solution at all. The hint comes from
+    the configured optics, else FITS keywords, else the scale learned from the last
+    successful solve (stored per unbinned pixel, so binning changes are handled).
+    """
+
+    optics: dict
+    _learned_scale: float | None = None   # arcsec per unbinned pixel
+    _warned = False
+
+    def _fov(self, header: dict) -> float | None:
+        fov = image_fov_deg(header, self.optics)
+        if fov:
+            return fov
+        binning = float(header.get("YBINNING", 1) or 1)
+        if self._learned_scale and header.get("NAXIS2"):
+            return float(header["NAXIS2"]) * self._learned_scale * binning / 3600.0
+        if not self._warned:
+            log.warning("Plate solving without a field-of-view hint is slow and unreliable: %s", FOV_HELP)
+            self._warned = True
+        return None
+
+    def _learn(self, header: dict, wcs: TanWcs, hinted_fov: float | None) -> None:
+        binning = float(header.get("YBINNING", 1) or 1)
+        self._learned_scale = wcs.pixel_scale_arcsec / binning
+        # A wrong focal length (typo, or Ekos writing the main scope's FOCALLEN into guide
+        # frames) beats the learned scale and makes solves fail, so call it out.
+        if hinted_fov and header.get("NAXIS2"):
+            actual = float(header["NAXIS2"]) * wcs.pixel_scale_arcsec / 3600.0
+            if abs(actual / hinted_fov - 1) > 0.15:
+                focal = self.optics.get("focal_length_mm") or header.get("FOCALLEN")
+                implied = f" (about {float(focal) * hinted_fov / actual:.0f} mm)" if focal else ""
+                log.warning("Field of view is %.2f deg but the optics settings say %.2f deg - check "
+                            "optics.focal_length_mm%s", actual, hinted_fov, implied)
+
+    @staticmethod
+    def _fail(msg: str, fov: float | None) -> SolveError:
+        return SolveError(f"plate solve failed: {msg}" + ("" if fov else f" ({FOV_HELP})"))
+
+
+class AstapSolver(_ScaleMemory):
     def __init__(self, cfg: dict, optics: dict):
         self.cfg, self.optics = cfg, optics
         exe = cfg.get("executable")
@@ -72,7 +118,7 @@ class AstapSolver:
 
     async def solve(self, fits_path: Path, hint: tuple[float, float] | None) -> SolveResult:
         header = read_fits_header(fits_path)
-        fov = image_fov_deg(header, self.optics)
+        fov = self._fov(header)
         radii = list(self.cfg.get("search_radius_deg", [8, 30])) if hint else [180]
         start = time.monotonic()
         last = ""
@@ -97,10 +143,11 @@ class AstapSolver:
                 continue
             result = self._read_ini(ini)
             if result is not None:
+                self._learn(header, result, fov)
                 return SolveResult(result, time.monotonic() - start)
             last = out.strip().splitlines()[-1] if out.strip() else f"exit code {code}"
             log.info("ASTAP: no solution at radius %s deg (%s)", radius, last)
-        raise SolveError(f"plate solve failed: {last}")
+        raise self._fail(last, fov)
 
     @staticmethod
     def _read_ini(ini: Path) -> TanWcs | None:
@@ -120,7 +167,7 @@ class AstapSolver:
         return TanWcs.from_header(values)
 
 
-class AstrometryNetSolver:
+class AstrometryNetSolver(_ScaleMemory):
     """solve-field with locally installed index files (e.g. the ones Ekos downloads)."""
 
     def __init__(self, cfg: dict, optics: dict):
@@ -129,7 +176,7 @@ class AstrometryNetSolver:
 
     async def solve(self, fits_path: Path, hint: tuple[float, float] | None) -> SolveResult:
         header = read_fits_header(fits_path)
-        fov = image_fov_deg(header, self.optics)
+        fov = self._fov(header)
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="smsolve-") as tmp:
             tmpd = Path(tmp)
@@ -159,11 +206,12 @@ class AstrometryNetSolver:
                 raise SolveError("solve-field timed out") from None
             if not wcs_out.exists():
                 tail = out.strip().splitlines()[-1] if out.strip() else f"exit code {code}"
-                raise SolveError(f"plate solve failed: {tail}")
+                raise self._fail(tail, fov)
             try:
                 wcs = TanWcs.from_header(read_fits_header(wcs_out))
             except ValueError:
                 wcs = TanWcs.from_header(read_header_text(wcs_out))
+        self._learn(header, wcs, fov)
         return SolveResult(wcs, time.monotonic() - start)
 
 

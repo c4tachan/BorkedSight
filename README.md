@@ -20,32 +20,48 @@ The core is pure Python 3.10+ standard library — nothing to compile.
 ## Install on the StellarMate
 
 ```bash
-# from your PC
-scp -r StellarMatium stellarmate@stellarmate.local:~/
+# from your PC (StellarMate Pro's SSH listens on port 5624; older units use 22)
+git archive --format=tar HEAD | ssh -p 5624 stellarmate@stellarmate.local \
+    "mkdir -p ~/StellarMatium && tar -x -C ~/StellarMatium"
 
-# on the Pi
+# on the StellarMate
 cd ~/StellarMatium
 cp config.example.json config.json
 nano config.json                     # set optics.focal_length_mm to your guide scope
-sudo apt install python3-numpy python3-pil   # optional: enables the image preview
 ```
+
+Optional image preview on the web page needs numpy and Pillow: `python-numpy python-pillow`
+on Arch-based StellarMate OS, or `python3-numpy python3-pil` on Debian-based images.
 
 ### Plate solver
 
-StellarMatium uses ASTAP's command-line solver. Check whether it's already installed:
-`which astap_cli astap`. If not, install the Linux **aarch64** command-line version and a
-star database from the ASTAP website. With a guide scope (field of about 1–3°), one of the
-smaller "D" databases is enough. If the database isn't in ASTAP's default location, set
-`solver.database_dir`.
+StellarMatium uses ASTAP's command-line solver. StellarMate ships the program
+(`/opt/astap/astap`) but **no star database**. Install one from the ASTAP website
+(hnsky.org/astap.htm) into `/opt/astap`. D50 works for fields from about 0.2° up, which
+covers guide scopes and most main-camera setups. On StellarMate OS (Arch-based), use the
+D50 `.pkg.tar.zst` package:
 
-Alternatively set `"solver": {"type": "astrometry", "index_dir": "~/.local/share/kstars/astrometry"}`
-to use astrometry.net with index files Ekos has already downloaded.
+```bash
+sudo pacman -U d50_star_database.pkg.tar.zst     # remove later with: sudo pacman -R D50
+```
+
+SourceForge throttles single downloads to a few hundred KB/s, so this 900 MB file can take
+a while.
+
+**Set `optics.focal_length_mm`.** ASTAP needs to know the field of view. In testing, a
+0.25° image solved in 3 s with the hint and not at all without it. If the focal length
+isn't set, StellarMatium falls back to the scale learned from the last successful solve,
+but the first solve may fail.
+
+Alternatively set `"solver": {"type": "astrometry", "index_dir": "/opt/astrometry"}`
+to use astrometry.net with the index files StellarMate already has. That requires the
+`solve-field` program, which StellarMate OS doesn't include.
 
 ### Run it
 
 1. Start your StellarMate equipment profile as usual (EQMod + SVBony drivers running).
 2. `python3 -m stellarmatium -c config.json` (add `-v` to see every LX200/INDI message).
-3. Open `http://<pi-ip>:8095/` on the phone. On the StellarMate hotspot the Pi is usually `10.250.250.1`.
+3. Open `http://<stellarmate-ip>:8095/` on the phone. On the StellarMate hotspot that's usually `10.250.250.1`.
 
 To start automatically at boot:
 
@@ -60,7 +76,7 @@ journalctl -u stellarmatium -f
 Settings → Telescope control → add a telescope:
 
 * Protocol/model: **LX200** (Meade)
-* Connection: **WiFi / Network**, host = Pi's IP, port **4030**
+* Connection: **WiFi / Network**, host = StellarMate's IP, port **4030**
 
 Long-press a target → *Slew telescope to*. Stellarium's reticle shows where the **main
 scope** actually points, according to the last solve.

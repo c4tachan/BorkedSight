@@ -39,15 +39,21 @@ async def run(cfg: dict) -> None:
     if not PREVIEW_AVAILABLE:
         log.info("numpy/Pillow not installed: web preview disabled")
 
-    # Find devices in the background so the servers come up even before INDI does.
+    # Identify devices in the background so the servers come up even before INDI does.
+    # This never *connects* anything: StellarMate's profile (or the user) does that, and
+    # we don't want to keep poking EQMod while the mount is powered off.
     async def discover():
+        last = {}
         while True:
-            try:
-                if indi.connected and not mount.available:
-                    await mount.resolve()
-            except Exception as e:
-                log.info("Waiting for mount: %s", e)
-            await asyncio.sleep(10)
+            for name, dev in (("mount", mount), ("camera", camera)):
+                try:
+                    msg = f"found {dev.identify()}" if indi.connected else "INDI server not connected"
+                except Exception as e:
+                    msg = str(e)
+                if last.get(name) != msg:
+                    log.info("Device discovery (%s): %s", name, msg)
+                    last[name] = msg
+            await asyncio.sleep(5)
 
     discovery = asyncio.create_task(discover())  # keep a reference so it isn't garbage-collected
 

@@ -22,15 +22,22 @@ def num(dev, name, items, tag="def", state="Ok"):
     return f'<{tag}NumberVector device="{dev}" name="{name}" state="{state}" perm="rw">{body}</{tag}NumberVector>\n'
 
 
+def driver_info(dev, interface):
+    return (f'<defTextVector device="{dev}" name="DRIVER_INFO" state="Idle" perm="ro">'
+            f'<defText name="DRIVER_NAME">{dev}</defText><defText name="DRIVER_INTERFACE">{interface}</defText>'
+            f'</defTextVector>\n')
+
+
 class FakeIndiServer:
-    def __init__(self, stuck_exposures=0):
+    def __init__(self, stuck_exposures=0, camera_connected=True):
         self.pos = {"RA": 3.0, "DEC": 20.0}
         self.mount_state = "Ok"
         self.coord_mode = "TRACK"
         self.stuck = stuck_exposures
         self.exposures = 0
         self.blob_enabled = False
-        self.connected_cam = True
+        self.connected_cam = camera_connected
+        self.crash_next = False
         self.writer = None
 
     async def start(self):
@@ -50,6 +57,13 @@ class FakeIndiServer:
         finally:
             ticker.cancel()
 
+    def _define_camera(self):
+        self.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 1}))
+        self.send(sw(CAM, "CCD_ABORT_EXPOSURE", {"ABORT": False}, "AtMostOne"))
+        self.send(sw(CAM, "UPLOAD_MODE", {"UPLOAD_CLIENT": False, "UPLOAD_LOCAL": True, "UPLOAD_BOTH": False}))
+        self.send(num(CAM, "CCD_BINNING", {"HOR_BIN": 1, "VER_BIN": 1}))
+        self.send(f'<defBLOBVector device="{CAM}" name="CCD1" state="Idle" perm="ro"><defBLOB name="CCD1"/></defBLOBVector>\n')
+
     async def _ticker(self):
         # Real mounts stream position updates constantly. An "Ok" one can land between our
         # goto request and the driver starting the slew, which is what fools a naive waiter.
@@ -60,28 +74,34 @@ class FakeIndiServer:
     async def _on(self, e):
         a = e.attrib
         if e.tag == "getProperties":
+            self.send(driver_info(MOUNT, 5))     # telescope | guider
             self.send(sw(MOUNT, "CONNECTION", {"CONNECT": True, "DISCONNECT": False}))
             self.send(num(MOUNT, "EQUATORIAL_EOD_COORD", self.pos))
             self.send(sw(MOUNT, "ON_COORD_SET", {"SLEW": False, "TRACK": True, "SYNC": False}))
             self.send(sw(MOUNT, "TELESCOPE_ABORT_MOTION", {"ABORT": False}, "AtMostOne"))
             self.send(sw(MOUNT, "TELESCOPE_PIER_SIDE", {"PIER_WEST": True, "PIER_EAST": False}))
-            self.send(sw(CAM, "CONNECTION", {"CONNECT": True, "DISCONNECT": False}))
-            self.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 1}))
-            self.send(sw(CAM, "CCD_ABORT_EXPOSURE", {"ABORT": False}, "AtMostOne"))
-            self.send(sw(CAM, "UPLOAD_MODE", {"UPLOAD_CLIENT": False, "UPLOAD_LOCAL": True, "UPLOAD_BOTH": False}))
-            self.send(num(CAM, "CCD_BINNING", {"HOR_BIN": 1, "VER_BIN": 1}))
-            self.send(f'<defBLOBVector device="{CAM}" name="CCD1" state="Idle" perm="ro"><defBLOB name="CCD1"/></defBLOBVector>\n')
+            self.send(driver_info(CAM, 6))       # ccd | guider
+            self.send(sw(CAM, "CONNECTION", {"CONNECT": self.connected_cam, "DISCONNECT": not self.connected_cam}))
+            if self.connected_cam:
+                self._define_camera()
         elif e.tag == "enableBLOB":
             self.blob_enabled = (e.text or "").strip() in ("Also", "Only")
         elif e.tag == "newSwitchVector":
             on = {c.attrib["name"]: (c.text or "").strip() == "On" for c in e}
             if a["name"] == "ON_COORD_SET":
                 self.coord_mode = next(k for k, v in on.items() if v)
-            if a["name"] == "CONNECTION" and a["device"] == CAM:
-                self.connected_cam = on.get("CONNECT", False)
             self.send(f'<setSwitchVector device="{a["device"]}" name="{a["name"]}" state="Ok">'
                       + "".join(f'<oneSwitch name="{k}">{"On" if v else "Off"}</oneSwitch>' for k, v in on.items())
                       + "</setSwitchVector>\n")
+            if a["name"] == "CONNECTION" and a["device"] == CAM:
+                # Like real drivers: functional properties exist only while connected.
+                now = on.get("CONNECT", False)
+                if now and not self.connected_cam:
+                    self._define_camera()
+                elif not now and self.connected_cam:
+                    for name in ("CCD_EXPOSURE", "CCD_ABORT_EXPOSURE", "UPLOAD_MODE", "CCD_BINNING", "CCD1"):
+                        self.send(f'<delProperty device="{CAM}" name="{name}"/>\n')
+                self.connected_cam = now
         elif e.tag == "newNumberVector" and a["name"] == "EQUATORIAL_EOD_COORD":
             target = {c.attrib["name"]: float(c.text) for c in e}
             if self.coord_mode != "SYNC":
@@ -97,6 +117,17 @@ class FakeIndiServer:
         elif e.tag == "newNumberVector" and a["name"] == "CCD_EXPOSURE":
             self.exposures += 1
             self.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 1}, "set", "Busy"))
+            if self.crash_next:
+                # Driver process dies mid-exposure; indiserver deletes everything and restarts
+                # it, and the fresh driver comes back disconnected.
+                self.crash_next = False
+                await asyncio.sleep(0.05)
+                self.send(f'<delProperty device="{CAM}"/>\n')
+                await asyncio.sleep(0.2)
+                self.connected_cam = False
+                self.send(driver_info(CAM, 6))
+                self.send(sw(CAM, "CONNECTION", {"CONNECT": False, "DISCONNECT": True}))
+                return
             if self.stuck > 0:
                 self.stuck -= 1
                 return  # never completes, like a hung SDK
@@ -108,14 +139,14 @@ class FakeIndiServer:
 
 
 class IndiIntegrationTests(unittest.TestCase):
-    def run_scenario(self, stuck, fn):
+    def run_scenario(self, stuck, fn, camera_connected=True):
         async def go():
-            server = FakeIndiServer(stuck)
+            server = FakeIndiServer(stuck, camera_connected)
             port = await server.start()
             client = IndiClient("127.0.0.1", port)
             client.start()
             try:
-                await client.wait_for(lambda: client.get(CAM, "CCD1") is not None, 5)
+                await client.wait_for(lambda: client.get(CAM, "CONNECTION") is not None, 5)
                 await fn(server, client)
             finally:
                 await client.stop()
@@ -156,7 +187,34 @@ class IndiIntegrationTests(unittest.TestCase):
             self.assertTrue(data.startswith(b"SIMPLE"))
             self.assertEqual(server.exposures, 3)
             self.assertTrue(server.connected_cam)  # reconnected after second failure
+            # The reconnect re-created the driver's properties, so settings were re-applied.
+            self.assertTrue(client.get(CAM, "UPLOAD_MODE").elements["UPLOAD_CLIENT"])
         self.run_scenario(2, fn)
+
+    def test_recovers_from_driver_crash_mid_exposure(self):
+        async def fn(server, client):
+            cam = Camera(client, {"device": "SV905", "timeout_margin_s": 30})
+            await cam.resolve()
+            server.crash_next = True
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            data = await cam.expose(0.01)
+            self.assertTrue(data.startswith(b"SIMPLE"))
+            self.assertEqual(server.exposures, 2)
+            # Noticed the crash right away instead of sitting out the 30 s exposure timeout.
+            self.assertLess(loop.time() - t0, 10)
+        self.run_scenario(0, fn)
+
+    def test_finds_and_connects_a_disconnected_camera(self):
+        async def fn(server, client):
+            self.assertIsNone(client.get(CAM, "CCD_EXPOSURE"))   # only DRIVER_INFO/CONNECTION exist
+            cam = Camera(client, {"device": "SV905"})
+            self.assertEqual(cam.identify(), CAM)
+            self.assertFalse(server.connected_cam)               # identify() must not connect
+            data = await cam.expose(0.01)
+            self.assertTrue(data.startswith(b"SIMPLE"))
+            self.assertTrue(server.connected_cam)
+        self.run_scenario(0, fn, camera_connected=False)
 
 
 if __name__ == "__main__":

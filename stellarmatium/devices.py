@@ -15,8 +15,24 @@ class DeviceError(RuntimeError):
     pass
 
 
-def _pick_device(client: IndiClient, required_prop: str, wanted: str | None, kind: str) -> str:
-    candidates = client.devices_with(required_prop)
+# INDI DRIVER_INFO.DRIVER_INTERFACE bit flags (libindi basedevice.h)
+TELESCOPE_INTERFACE = 1 << 0
+CCD_INTERFACE = 1 << 1
+
+
+def _has_interface(client: IndiClient, device: str, bit: int) -> bool:
+    info = client.get(device, "DRIVER_INFO")
+    try:
+        return bool(int(float(info.elements.get("DRIVER_INTERFACE", "0"))) & bit) if info else False
+    except ValueError:
+        return False
+
+
+def _pick_device(client: IndiClient, interface: int, required_prop: str, wanted: str | None, kind: str) -> str:
+    # DRIVER_INFO is published even while a device is disconnected, unlike functional
+    # properties such as CCD_EXPOSURE, which drivers delete on disconnect.
+    candidates = sorted({d for d in client.devices() if _has_interface(client, d, interface)}
+                        | set(client.devices_with(required_prop)))
     if wanted:
         exact = [d for d in candidates if d == wanted]
         if exact:
@@ -55,19 +71,26 @@ class Mount:
         self.cfg = cfg
         self.device: str | None = None
 
-    async def resolve(self) -> str:
-        if self.device is None or self.client.get(self.device, "EQUATORIAL_EOD_COORD") is None:
-            self.device = _pick_device(self.client, "EQUATORIAL_EOD_COORD", self.cfg.get("device"), "mount")
+    def identify(self) -> str:
+        """Find the mount's INDI device name without connecting it."""
+        if self.device is None or self.device not in self.client.devices():
+            self.device = _pick_device(self.client, TELESCOPE_INTERFACE, "EQUATORIAL_EOD_COORD",
+                                       self.cfg.get("device"), "mount")
             log.info("Using mount %s", self.device)
+        return self.device
+
+    async def resolve(self) -> str:
+        """Identify, connect if needed, and wait until the mount's properties exist."""
+        self.identify()
         await _ensure_connected(self.client, self.device)
+        try:
+            await self.client.wait_for(lambda: self._prop("EQUATORIAL_EOD_COORD") is not None, 15)
+        except asyncio.TimeoutError:
+            raise DeviceError(f"{self.device} connected but has no EQUATORIAL_EOD_COORD") from None
         return self.device
 
     def _prop(self, name: str):
         return self.client.get(self.device, name) if self.device else None
-
-    @property
-    def available(self) -> bool:
-        return self._prop("EQUATORIAL_EOD_COORD") is not None
 
     def position(self) -> tuple[float, float] | None:
         """Mount's own belief of where it points, JNow (RA h, Dec deg)."""
@@ -194,15 +217,27 @@ class Camera:
         self.client = client
         self.cfg = cfg
         self.device: str | None = None
-        self._prepared = False
+        self._prepared_for = None   # the CCD_EXPOSURE Property object we configured
+
+    def identify(self) -> str:
+        """Find the camera's INDI device name without connecting it."""
+        if self.device is None or self.device not in self.client.devices():
+            self.device = _pick_device(self.client, CCD_INTERFACE, "CCD_EXPOSURE",
+                                       self.cfg.get("device"), "camera")
+            log.info("Using camera %s", self.device)
+        return self.device
 
     async def resolve(self) -> str:
-        if self.device is None or self.client.get(self.device, "CCD_EXPOSURE") is None:
-            self.device = _pick_device(self.client, "CCD_EXPOSURE", self.cfg.get("device"), "camera")
-            self._prepared = False
-            log.info("Using camera %s", self.device)
+        self.identify()
         await _ensure_connected(self.client, self.device)
-        if not self._prepared:
+        try:
+            await self.client.wait_for(lambda: self._prop("CCD_EXPOSURE") is not None
+                                       and self._prop("CCD1") is not None, 15)
+        except asyncio.TimeoutError:
+            raise DeviceError(f"{self.device} connected but has no CCD_EXPOSURE/CCD1") from None
+        # Re-apply settings whenever the driver (re)defined its properties: after a
+        # reconnect, or after indiserver restarted a crashed driver.
+        if self._prepared_for is not self._prop("CCD_EXPOSURE"):
             await self._prepare()
         return self.device
 
@@ -211,7 +246,7 @@ class Camera:
 
     async def _prepare(self) -> None:
         dev = self.device
-        await self.client.wait_for(lambda: self._prop("CCD1") is not None, 15)
+        log.info("Configuring camera %s", dev)
         await self.client.enable_blob(dev, "CCD1", "Also")
         up = self._prop("UPLOAD_MODE")
         if up and up.elements.get("UPLOAD_LOCAL"):
@@ -233,7 +268,7 @@ class Camera:
                 await self.client.send_switch(dev, prop_name, on)
             else:
                 log.warning("Camera has no switch property %s (skipped)", prop_name)
-        self._prepared = True
+        self._prepared_for = self._prop("CCD_EXPOSURE")
 
     async def expose(self, seconds: float | None = None) -> bytes:
         """Take one frame and return the FITS bytes, recovering from stuck exposures."""
@@ -274,6 +309,8 @@ class Camera:
                 return "blob"
             if exp.state == ALERT:
                 return "alert"
+            if self._prop("CCD1") is not blob:
+                return "gone"   # driver disconnected or crashed and is being restarted
             return None
 
         try:
@@ -282,6 +319,9 @@ class Camera:
             raise DeviceError(f"no image within {timeout:.0f} s") from None
         if result == "alert":
             raise DeviceError("camera reported an exposure error (Alert)")
+        if result == "gone":
+            await asyncio.sleep(3)   # give indiserver a moment to restart the driver
+            raise DeviceError("camera driver went away during the exposure")
         value = blob.elements.get("CCD1")
         if value is None or not value.data:
             raise DeviceError("camera sent an empty image")
@@ -310,7 +350,7 @@ class Camera:
         except Exception as e:
             log.warning("disconnect did not complete cleanly: %s", e)
         await asyncio.sleep(2)
-        self._prepared = False
+        self._prepared_for = None
         try:
             await self.resolve()
         except Exception as e:

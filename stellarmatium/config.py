@@ -28,7 +28,7 @@ DEFAULTS: dict = {
         "switches": {},
     },
     "optics": {
-        "focal_length_mm": None,    # guide scope focal length; speeds up solving a lot
+        "focal_length_mm": None,    # guide scope focal length - needed for reliable solving
         "pixel_size_um": None,      # normally read from the FITS header (3.75 for SV905C)
     },
     "solver": {
