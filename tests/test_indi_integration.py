@@ -38,6 +38,8 @@ class FakeIndiServer:
         self.blob_enabled = False
         self.connected_cam = camera_connected
         self.crash_next = False
+        self.aborts = 0
+        self.abort_clears_busy = True    # False: like drivers that keep reporting Busy
         self.writer = None
 
     async def start(self):
@@ -90,6 +92,10 @@ class FakeIndiServer:
             on = {c.attrib["name"]: (c.text or "").strip() == "On" for c in e}
             if a["name"] == "ON_COORD_SET":
                 self.coord_mode = next(k for k, v in on.items() if v)
+            if a["name"] == "CCD_ABORT_EXPOSURE" and on.get("ABORT"):
+                self.aborts += 1
+                if self.abort_clears_busy:
+                    self.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 0}, "set", "Idle"))
             self.send(f'<setSwitchVector device="{a["device"]}" name="{a["name"]}" state="Ok">'
                       + "".join(f'<oneSwitch name="{k}">{"On" if v else "Off"}</oneSwitch>' for k, v in on.items())
                       + "</setSwitchVector>\n")
@@ -203,6 +209,42 @@ class IndiIntegrationTests(unittest.TestCase):
             self.assertEqual(server.exposures, 2)
             # Noticed the crash right away instead of sitting out the 30 s exposure timeout.
             self.assertLess(loop.time() - t0, 10)
+        self.run_scenario(0, fn)
+
+    def test_cancelled_exposure_is_aborted_and_does_not_block_the_next(self):
+        async def fn(server, client):
+            server.abort_clears_busy = False      # worst case: driver still says Busy
+            cam = Camera(client, {"device": "SV905", "busy_wait_s": 5})
+            await cam.resolve()
+            task = asyncio.create_task(cam.expose(0.01))   # hangs (stuck exposure)
+            await asyncio.sleep(0.3)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(server.aborts, 1)
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            data = await cam.expose(0.01)
+            self.assertTrue(data.startswith(b"SIMPLE"))
+            # Knew the busy exposure was its own: aborted it instead of waiting busy_wait_s.
+            self.assertLess(loop.time() - t0, 3)
+            self.assertEqual(server.aborts, 2)
+        self.run_scenario(1, fn)
+
+    def test_finished_exposure_is_not_aborted_later(self):
+        async def fn(server, client):
+            cam = Camera(client, {"device": "SV905"})
+            await cam.expose(0.01)
+            # Someone else (e.g. guiding) now starts exposing; our next frame waits, no abort.
+            server.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 1}, "set", "Busy"))
+            await asyncio.sleep(0.1)
+            waiter = asyncio.create_task(cam.expose(0.01))
+            await asyncio.sleep(0.3)
+            self.assertFalse(waiter.done())
+            self.assertEqual(server.aborts, 0)
+            server.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 0}, "set", "Ok"))
+            self.assertTrue((await waiter).startswith(b"SIMPLE"))
+            self.assertEqual(server.aborts, 0)
         self.run_scenario(0, fn)
 
     def test_finds_and_connects_a_disconnected_camera(self):

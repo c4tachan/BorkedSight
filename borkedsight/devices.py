@@ -218,6 +218,7 @@ class Camera:
         self.cfg = cfg
         self.device: str | None = None
         self._prepared_for = None   # the CCD_EXPOSURE Property object we configured
+        self._ours_running = False  # an exposure we started may still be running in the driver
 
     def identify(self) -> str:
         """Find the camera's INDI device name without connecting it."""
@@ -291,7 +292,12 @@ class Camera:
         dev = self.device
         exp = self._prop("CCD_EXPOSURE")
         blob = self._prop("CCD1")
-        if exp.state == BUSY:
+        if exp.state == BUSY and self._ours_running:
+            # Our own leftover (e.g. a cancelled focus frame): no point waiting for it. Some
+            # drivers keep reporting Busy after an abort, so carry on either way.
+            log.info("Camera still busy with our previous exposure - aborting it")
+            await self._abort_quietly()
+        elif exp.state == BUSY:
             # Either another client (guiding?) is exposing, or a previous exposure hung.
             log.info("Camera busy - waiting briefly")
             try:
@@ -301,6 +307,7 @@ class Camera:
                 log.warning("Camera still busy; aborting the stale exposure and continuing")
                 await self._abort_quietly()
         gen0 = blob.generation
+        self._ours_running = True
         await self.client.send_number(dev, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": seconds})
         timeout = seconds + float(self.cfg.get("timeout_margin_s", 20))
 
@@ -315,8 +322,15 @@ class Camera:
 
         try:
             result = await self.client.wait_for(done, timeout)
+        except asyncio.CancelledError:
+            # The user stopped us (Stop / a new command): don't leave the exposure running,
+            # or the next command finds the camera busy. Only ever aborts our own exposure.
+            await self._abort_quietly()
+            self._ours_running = exp.state == BUSY
+            raise
         except asyncio.TimeoutError:
             raise DeviceError(f"no image within {timeout:.0f} s") from None
+        self._ours_running = False
         if result == "alert":
             raise DeviceError("camera reported an exposure error (Alert)")
         if result == "gone":

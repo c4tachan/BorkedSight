@@ -33,6 +33,10 @@ from .wcs import TanWcs, read_fits_header_bytes
 
 log = logging.getLogger(__name__)
 
+# How long Stop/Abort/a new command waits for the previous task to clean up (it aborts
+# its own camera exposure on the way out, which can take a second or two).
+CLEANUP_TIMEOUT_S = 10.0
+
 
 @dataclass
 class Boresight:
@@ -61,6 +65,8 @@ class Measurement:
     boresight_px: tuple[float, float]
     solve_s: float
     path: Path
+    fits: bytes = b""
+    exposure_s: float = 0.0
 
 
 class Controller:
@@ -76,6 +82,7 @@ class Controller:
         self.target_label = ""
         self.offsets: dict[str, tuple[float, float]] = {}  # pier side -> (dRA h, dDec deg)
         self.last: dict | None = None
+        self.frame: dict | None = None     # last guide frame (solved or not): stats for the page
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
         self._calib_path = self.data_dir / "calibration.json"
@@ -135,6 +142,8 @@ class Controller:
                                for k, v in self.offsets.items()},
             "boresight": asdict(self.boresight) if self.boresight else None,
             "last": self.last,
+            "frame": self.frame,
+            "preview": self.previewer is not None,
             "events": list(self.events)[-40:],
         }
 
@@ -175,6 +184,26 @@ class Controller:
     def solve_here(self) -> None:
         self._start(self._solve_here())
 
+    def focus(self, exposure_s: float | None = None) -> str | None:
+        """Loop short exposures (no solving, no mount moves) with a live preview until stop()."""
+        if self.previewer is None:
+            return "Focus mode needs numpy and Pillow on the StellarMate (see README)"
+        exp = float(self.cfg["focus"].get("exposure_s", 1.0) if exposure_s is None else exposure_s)
+        if not 0 < exp <= 60:      # also rejects NaN
+            return "exposure must be more than 0 and at most 60 s"
+        self._start(self._focus_loop(exp))
+        return None
+
+    async def stop(self) -> None:
+        """Stop the current task (focus loop, centering...) without touching the mount."""
+        task = self._task
+        if task is None or task.done():
+            return
+        _cancel(task)
+        await asyncio.wait({task}, timeout=CLEANUP_TIMEOUT_S)   # it aborts its own exposure
+        if self._task is task:     # don't clobber a command started in the meantime
+            self._set("idle", "stopped")
+
     def calibrate(self, ref: tuple[float, float] | None = None, label: str = "") -> str | None:
         """Main scope is centered on `ref` (JNow) - or on the current target if not given."""
         ref = ref or self.target
@@ -201,21 +230,32 @@ class Controller:
         self.event("Boresight calibration cleared (using image center)")
 
     async def abort(self) -> None:
-        if self.busy:
-            self._task.cancel()
+        task = self._task
+        _cancel(task)
         try:
-            await self.mount.abort()
+            await self.mount.abort()       # first: stopping the mount must never wait
         finally:
-            self._set("idle", "aborted")
+            if task is not None:
+                await asyncio.wait({task}, timeout=CLEANUP_TIMEOUT_S)
+            if self._task is task:
+                self._set("idle", "aborted")
 
     # ------------------------------------------------------------- tasks
 
     def _start(self, coro) -> None:
-        if self.busy:
-            self._task.cancel()
-        self._task = asyncio.create_task(self._guard(coro))
+        prev = self._task if self.busy else None
+        _cancel(prev)
+        self._task = asyncio.create_task(self._guard(coro, prev))
 
-    async def _guard(self, coro) -> None:
+    async def _guard(self, coro, prev: asyncio.Task | None = None) -> None:
+        if prev is not None:
+            # Let the cancelled task finish cleaning up first, so its camera abort can't
+            # hit this task's exposure.
+            try:
+                await asyncio.wait({prev}, timeout=CLEANUP_TIMEOUT_S)
+            except asyncio.CancelledError:
+                coro.close()
+                return
         try:
             await coro
         except asyncio.CancelledError:
@@ -270,6 +310,54 @@ class Controller:
         self._record(m, self.target, err, 0)
         self._set("idle", f"solved: {format_ra(m.actual[0])} {format_dec(m.actual[1])}")
 
+    async def _focus_loop(self, exposure: float) -> None:
+        max_s = float(self.cfg["focus"].get("max_minutes", 15)) * 60
+        start = time.monotonic()
+        best = None
+        n = 0
+        self._set("focusing", f"{exposure:g} s frames, no solving - press Stop when done")
+        while time.monotonic() - start < max_s:
+            fits = await self.camera.expose(exposure)
+            n += 1
+            stats = await self._show_frame(fits, exposure, zoom=True)   # not saved: spare the SD card
+            hfr = stats.get("hfr")
+            if hfr is not None and (best is None or hfr < best):
+                best = hfr
+            self.frame["best_hfr"] = best
+            self.frame["n"] = n
+            # Update the detail line without logging every frame.
+            self.detail = (f"frame {n}: " + (f"HFR {hfr:.2f} px (best {best:.2f}), " if hfr is not None else "")
+                           + f"{stats.get('stars', '?')} stars")
+        self._set("idle", f"focus loop stopped after {max_s / 60:g} min (limit)")
+
+    def _boresight_px(self, width: int, height: int) -> tuple[float, float]:
+        """Guide-image pixel the main scope looks through (image center if uncalibrated)."""
+        if self.boresight:
+            return self.boresight.scaled(width, height)
+        return (width + 1) / 2, (height + 1) / 2
+
+    async def _show_frame(self, fits: bytes, exposure: float, wcs=None, target=None,
+                          boresight_px=None, zoom: bool = False, keep_stats: bool = False) -> dict:
+        """Render the preview for any frame and record its statistics in self.frame.
+
+        keep_stats: only redraw the markers (same frame as last time), don't re-measure.
+        """
+        header, _ = read_fits_header_bytes(fits)
+        width, height = int(header["NAXIS1"]), int(header["NAXIS2"])
+        if boresight_px is None:
+            boresight_px = self._boresight_px(width, height)
+        stats = {}
+        if keep_stats and self.frame:
+            stats = {k: v for k, v in self.frame.items() if k in _STAT_KEYS}
+        if self.previewer:
+            new = await self.previewer.render(fits, boresight_px, wcs, target, zoom=zoom,
+                                              measure=not keep_stats)
+            if not keep_stats:
+                stats = new or {}
+        self.frame = {"time": time.time(), "exposure_s": exposure, "image": [width, height],
+                      "solved": wcs is not None, **stats}
+        return stats
+
     async def _calibrate(self, ref: tuple[float, float], label: str) -> None:
         self._set("calibrating", f"main scope on {label or 'reference'}: exposing")
         m = await self._measure()
@@ -289,8 +377,7 @@ class Controller:
         # _measure() used the previous boresight; report and draw the new one.
         m.boresight_px, m.actual = (x, y), ref
         self._record(m, ref, 0.0, 0)
-        if self.previewer:
-            await self.previewer.render(m, ref)
+        await self._show_frame(m.fits, m.exposure_s, m.wcs, ref, boresight_px=(x, y), keep_stats=True)
 
     async def _measure(self) -> Measurement:
         mount_pos = self.mount.position()
@@ -311,17 +398,19 @@ class Controller:
                 res = await self.solver.solve(path, hint)
             except SolveError as e:
                 last_err = e
+                stats = await self._show_frame(fits, exp)
+                if "stars" in stats:
+                    e = SolveError(f"{e} ({stats['stars']} stars detected)")
+                    last_err = e
                 if n + 1 < len(attempts):
                     self.event(f"{e}; retrying with a longer exposure", logging.WARNING)
                 continue
-            bx, by = self.boresight.scaled(width, height) if self.boresight else \
-                ((width + 1) / 2, (height + 1) / 2)
+            bx, by = self._boresight_px(width, height)
             actual = j2000_to_jnow(*res.wcs.pix_to_world(bx, by))
             # Offset = truth - mount belief; this is what corrects future gotos/reports.
             self.offsets[self.pier_key()] = (wrap_hours(actual[0] - mount_pos[0]), actual[1] - mount_pos[1])
-            m = Measurement(actual, mount_pos, res.wcs, width, height, (bx, by), res.elapsed_s, path)
-            if self.previewer:
-                await self.previewer.render(m, self.target)
+            m = Measurement(actual, mount_pos, res.wcs, width, height, (bx, by), res.elapsed_s, path, fits, exp)
+            await self._show_frame(fits, exp, res.wcs, self.target, boresight_px=(bx, by))
             return m
         raise SolveError(str(last_err))
 
@@ -349,6 +438,20 @@ class Controller:
         except Exception as e:
             log.warning("Ignoring unreadable calibration file: %s", e)
             return None
+
+
+_STAT_KEYS = ("stars", "hfr", "peak", "background")
+
+
+def _cancel(task: asyncio.Task | None) -> None:
+    """Cancel a running task once. A second cancel() would interrupt its cleanup (the
+    camera abort), so leave it alone if it's already being cancelled."""
+    if task is None or task.done():
+        return
+    cancelling = getattr(task, "cancelling", None)   # Python 3.11+
+    if cancelling and cancelling():
+        return
+    task.cancel()
 
 
 def _fmt(pos) -> dict:

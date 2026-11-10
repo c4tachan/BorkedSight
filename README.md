@@ -51,8 +51,15 @@ cp config.example.json config.json
 nano config.json                     # set optics.focal_length_mm to your guide scope
 ```
 
-Optional image preview on the web page needs numpy and Pillow: `python-numpy python-pillow`
-on Arch-based StellarMate OS, or `python3-numpy python3-pil` on Debian-based systems.
+Optional image preview on the web page needs numpy and Pillow. StellarMate OS (Arch-based)
+only has StellarMate's own package repo, which doesn't include them, so use pip as the
+`stellarmate` user:
+
+```bash
+python3 -m pip install --user --break-system-packages numpy pillow
+```
+
+On Debian-based systems use `sudo apt install python3-numpy python3-pil`.
 
 ### Plate solver
 
@@ -154,6 +161,8 @@ Gain and similar settings use the driver's property names. List them with
 | Centering stops at about the same error each time | Raise `tolerance_arcsec` slightly, or check backlash / balance |
 | Goto refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
 | Goto refused "Mount not connected" | Connect the mount in your equipment profile / Ekos first |
+| Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
+| `stellarmate.local` doesn't resolve on the phone | Phones often don't support `.local` names; use the IP address (`stellarmate.lan` also works if the phone uses the router's DNS) |
 
 ## Development
 

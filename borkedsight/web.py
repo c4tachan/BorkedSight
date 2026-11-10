@@ -79,6 +79,11 @@ class WebServer:
             err = self.ctl.goto(ra, dec, label=args.get("label", "manual"))
         elif action == "center":
             err = self.ctl.center()
+        elif action == "focus":
+            exp = args.get("exposure_s")
+            err = self.ctl.focus(None if exp in (None, "") else float(exp))
+        elif action == "stop":
+            await self.ctl.stop()
         elif action == "solve":
             self.ctl.solve_here()
         elif action == "calibrate":

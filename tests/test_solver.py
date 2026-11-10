@@ -1,7 +1,12 @@
+import asyncio
 import math
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from borkedsight.solver import FOV_HELP, AstapSolver, image_fov_deg
+from borkedsight import solver as solver_mod
+from borkedsight.solver import FOV_HELP, AstapSolver, SolveError, image_fov_deg
 from borkedsight.wcs import TanWcs
 
 # SV905C on a 120 mm guide scope: 960 px * 3.75 um / 120 mm
@@ -50,6 +55,44 @@ class FovTests(unittest.TestCase):
     def test_failure_message_explains_missing_fov(self):
         self.assertIn(FOV_HELP, str(AstapSolver._fail("No solution", None)))
         self.assertNotIn(FOV_HELP, str(AstapSolver._fail("No solution", 1.2)))
+
+
+
+def _fits_with(*cards: str) -> bytes:
+    base = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    2",
+            "NAXIS1  =                 1280", "NAXIS2  =                  960"]
+    return "".join(c.ljust(80) for c in base + list(cards) + ["END"]).ljust(2880).encode()
+
+
+class AstapCommandTests(unittest.TestCase):
+    def astap_args(self, fits: bytes, cfg=None) -> list[str]:
+        calls = []
+
+        async def fake_run(cmd, timeout):
+            calls.append(cmd)
+            return 1, "No solution found!"
+
+        async def scenario(tmp):
+            path = Path(tmp) / "f.fits"
+            path.write_bytes(fits)
+            s = AstapSolver({"executable": "astap", **(cfg or {})}, {"focal_length_mm": 120, "pixel_size_um": 3.75})
+            with mock.patch.object(solver_mod, "_run", fake_run), self.assertRaises(SolveError):
+                await s.solve(path, (14.96, 76.7))
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(scenario(tmp))
+        return calls[0]
+
+    def test_colour_frames_are_binned_for_astap(self):
+        cmd = self.astap_args(_fits_with("BAYERPAT= 'GRBG    '"))
+        self.assertEqual(cmd[cmd.index("-z") + 1], "2")
+
+    def test_mono_frames_use_astap_auto(self):
+        cmd = self.astap_args(_fits_with())
+        self.assertEqual(cmd[cmd.index("-z") + 1], "0")
+
+    def test_configured_downsample_wins(self):
+        cmd = self.astap_args(_fits_with("BAYERPAT= 'GRBG    '"), {"downsample": 3})
+        self.assertEqual(cmd[cmd.index("-z") + 1], "3")
 
 
 if __name__ == "__main__":

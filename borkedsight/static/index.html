@@ -31,6 +31,10 @@
   ol { margin: 0 0 10px; padding-left: 20px; color: var(--dim); }
   #log { font: 12px/1.35 ui-monospace, monospace; color: var(--dim); max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
   .err { color: var(--hi); }
+  .focusrow { margin: 10px 0 8px; align-items: center; }
+  .focusrow label { color: var(--dim); }
+  .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
+  #frame { font-variant-numeric: tabular-nums; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -88,9 +92,20 @@
   </section>
 
   <section>
-    <h2>Last guide frame</h2>
+    <h2>Guide camera</h2>
     <img id="preview" alt="Last guide frame with boresight cross and target circle">
-    <div id="nopreview" class="detail">No preview (needs numpy + Pillow on the StellarMate).</div>
+    <div id="nopreview" class="detail">No frame yet.</div>
+    <div class="detail" id="frame"></div>
+    <div class="row focusrow">
+      <label for="fexp">Focus exposure (s)</label>
+      <input id="fexp" type="number" inputmode="decimal" min="0.01" max="60" step="0.1" value="1">
+    </div>
+    <div class="buttons">
+      <button onclick="act('focus', { exposure_s: $('fexp').value })">Start focus loop</button>
+      <button onclick="act('stop')">Stop</button>
+    </div>
+    <p class="hint">Turn the guide-scope focuser until HFR is as low as it goes. The inset shows one star enlarged.
+      Stop doesn't move the mount, and Ekos guiding must be off (same camera).</p>
   </section>
 
   <section>
@@ -100,7 +115,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let lastSolveTime = 0;
+let lastFrameTime = 0;
 
 function coords() { return { ra: $('ra').value, dec: $('dec').value, epoch: 'j2000' }; }
 
@@ -120,6 +135,7 @@ async function refresh() {
   try { s = await (await fetch('/api/status')).json(); }
   catch (e) { $('state').textContent = 'offline'; $('detail').textContent = String(e); return; }
   $('state').textContent = s.state + (s.busy ? ' …' : '');
+  focusing = s.state === 'focusing' && s.busy;
   $('detail').textContent = s.detail || '';
   $('target').textContent = s.target ? `${pos(s.target)}${s.target.label ? '  (' + s.target.label + ')' : ''}` : '–';
   $('pointing').textContent = pos(s.pointing);
@@ -139,15 +155,30 @@ async function refresh() {
     : '<span class="err">INDI server not connected</span>';
   $('log').textContent = (s.events || []).slice().reverse()
     .map(e => new Date(e.t * 1000).toLocaleTimeString() + '  ' + e.msg).join('\n');
-  if (L && L.time !== lastSolveTime) {
-    lastSolveTime = L.time;
+  const F = s.frame;
+  if (!s.preview) $('nopreview').textContent = 'No preview: install numpy and Pillow on the StellarMate (see README).';
+  $('frame').textContent = F ? [
+      F.hfr != null ? `HFR ${F.hfr.toFixed(2)} px` + (F.best_hfr != null ? ` (best ${F.best_hfr.toFixed(2)})` : '') : null,
+      F.stars != null ? `${F.stars} stars` : null,
+      F.peak != null ? `peak ${F.peak}` : null,
+      `${F.exposure_s} s`,
+      F.solved ? 'solved' : 'not solved',
+      new Date(F.time * 1000).toLocaleTimeString(),
+    ].filter(Boolean).join(' · ') : '';
+  if (s.preview && F && F.time !== lastFrameTime) {
+    lastFrameTime = F.time;
     const img = $('preview');
     img.onload = () => { img.style.display = 'block'; $('nopreview').style.display = 'none'; };
-    img.src = '/preview.jpg?t=' + L.time;
+    img.src = '/preview.jpg?t=' + F.time;
   }
 }
-refresh();
-setInterval(refresh, 1500);
+// Poll faster while the focus loop runs, so each new frame shows up promptly.
+let focusing = false;
+async function poll() {
+  await refresh();
+  setTimeout(poll, focusing ? 500 : 1500);
+}
+poll();
 </script>
 </body>
 </html>

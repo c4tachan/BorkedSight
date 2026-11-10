@@ -128,7 +128,7 @@ class AstapSolver(_ScaleMemory):
             for f in (ini, wcs_file):
                 f.unlink(missing_ok=True)
             cmd = [self.exe, "-f", str(fits_path), "-r", str(radius),
-                   "-fov", f"{fov:.3f}" if fov else "0", "-z", str(self.cfg.get("downsample", 0)), "-wcs"]
+                   "-fov", f"{fov:.3f}" if fov else "0", "-z", str(self._downsample(header)), "-wcs"]
             if hint:
                 cmd += ["-ra", f"{hint[0]:.6f}", "-spd", f"{hint[1] + 90.0:.6f}"]
             if self.cfg.get("database_dir"):
@@ -148,6 +148,14 @@ class AstapSolver(_ScaleMemory):
             last = out.strip().splitlines()[-1] if out.strip() else f"exit code {code}"
             log.info("ASTAP: no solution at radius %s deg (%s)", radius, last)
         raise self._fail(last, fov)
+
+    def _downsample(self, header: dict) -> int:
+        """ASTAP -z factor. Raw colour frames need 2: at 1x1 ASTAP's star detection trips
+        over the Bayer checkerboard (an SV905C frame with 26 stars: "Only 2 stars found")."""
+        configured = int(self.cfg.get("downsample", 0) or 0)
+        if configured:
+            return configured
+        return 2 if header.get("BAYERPAT") else 0
 
     @staticmethod
     def _read_ini(ini: Path) -> TanWcs | None:

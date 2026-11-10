@@ -37,7 +37,7 @@ DEFAULTS: dict = {
         "database_dir": None,
         "index_dir": None,          # astrometry.net only
         "search_radius_deg": [8, 30],
-        "downsample": 0,
+        "downsample": 0,            # ASTAP -z; 0 = auto (2 for raw colour frames)
         "timeout_s": 60,
         "extra_args": [],
     },
@@ -46,6 +46,10 @@ DEFAULTS: dict = {
         "tolerance_arcsec": 45,
         "max_iterations": 5,
         "retry_exposure_factor": 2.5,
+    },
+    "focus": {
+        "exposure_s": 1.0,          # default for the web page's focus loop
+        "max_minutes": 15,          # the loop stops itself so it can't hog the camera forever
     },
     "lx200": {"host": "0.0.0.0", "port": 4030, "epoch": "jnow"},
     "web": {"host": "0.0.0.0", "port": 8095},
