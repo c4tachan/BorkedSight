@@ -1,0 +1,15 @@
+[Unit]
+Description=BorkedSight - plate-solve centering for gotos from star-chart apps (LX200 to INDI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stellarmate
+WorkingDirectory=/home/stellarmate/BorkedSight
+ExecStart=/usr/bin/python3 -m borkedsight -c /home/stellarmate/BorkedSight/config.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -2,9 +2,9 @@ import asyncio
 import base64
 import unittest
 
-from stellarmatium.coords import parse_sexagesimal
-from stellarmatium.indi import IndiClient, IndiStreamParser
-from stellarmatium.lx200 import Lx200Session
+from borkedsight.coords import parse_sexagesimal
+from borkedsight.indi import IndiClient, IndiStreamParser
+from borkedsight.lx200 import Lx200Session
 
 STREAM = (
     b'<defNumberVector device="EQMod Mount" name="EQUATORIAL_EOD_COORD" state="Ok" perm="rw">'

@@ -1,8 +1,8 @@
 import math
 import unittest
 
-from stellarmatium.solver import FOV_HELP, AstapSolver, image_fov_deg
-from stellarmatium.wcs import TanWcs
+from borkedsight.solver import FOV_HELP, AstapSolver, image_fov_deg
+from borkedsight.wcs import TanWcs
 
 # SV905C on a 120 mm guide scope: 960 px * 3.75 um / 120 mm
 SV905C_FOV = math.degrees(960 * 3.75e-3 / 120)
@@ -39,12 +39,12 @@ class FovTests(unittest.TestCase):
         s = AstapSolver({"executable": "astap"}, {"focal_length_mm": 120, "pixel_size_um": 3.75})
         header = {"NAXIS2": 960}
         scale = 3.75 / 240 * 206.265 / 3600
-        with self.assertLogs("stellarmatium.solver", "WARNING") as logs:
+        with self.assertLogs("borkedsight.solver", "WARNING") as logs:
             s._learn(header, TanWcs(10, 20, 640, 480, -scale, 0, 0, scale), s._fov(header))
         self.assertIn("about 240 mm", logs.output[0])
         # A correct setting stays quiet.
         s.optics["focal_length_mm"] = 240
-        with self.assertNoLogs("stellarmatium.solver", "WARNING"):
+        with self.assertNoLogs("borkedsight.solver", "WARNING"):
             s._learn(header, TanWcs(10, 20, 640, 480, -scale, 0, 0, scale), s._fov(header))
 
     def test_failure_message_explains_missing_fov(self):

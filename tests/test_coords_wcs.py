@@ -1,9 +1,9 @@
 import math
 import unittest
 
-from stellarmatium.coords import (format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
-                                  parse_sexagesimal, separation_deg)
-from stellarmatium.wcs import TanWcs, parse_header_cards
+from borkedsight.coords import (format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
+                                parse_sexagesimal, separation_deg)
+from borkedsight.wcs import TanWcs, parse_header_cards
 
 
 class PrecessionTests(unittest.TestCase):

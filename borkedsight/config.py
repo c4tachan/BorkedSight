@@ -49,7 +49,7 @@ DEFAULTS: dict = {
     },
     "lx200": {"host": "0.0.0.0", "port": 4030, "epoch": "jnow"},
     "web": {"host": "0.0.0.0", "port": 8095},
-    "data_dir": "~/.local/share/stellarmatium",
+    "data_dir": "~/.local/share/borkedsight",
 }
 
 

@@ -4,8 +4,8 @@ import asyncio
 import base64
 import unittest
 
-from stellarmatium.devices import Camera, Mount
-from stellarmatium.indi import IndiClient, IndiStreamParser
+from borkedsight.devices import Camera, Mount
+from borkedsight.indi import IndiClient, IndiStreamParser
 
 MOUNT, CAM = "EQMod Mount", "SVBONY SV905C"
 FITS = ("SIMPLE  =                    T".ljust(80) + "END".ljust(80)).ljust(2880).encode()

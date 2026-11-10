@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stellarmatium.centering import Controller
-from stellarmatium.config import load_config
-from stellarmatium.coords import clamp_dec, jnow_to_j2000, norm_hours, separation_deg
-from stellarmatium.solver import SolveResult
-from stellarmatium.wcs import TanWcs
+from borkedsight.centering import Controller
+from borkedsight.config import load_config
+from borkedsight.coords import clamp_dec, jnow_to_j2000, norm_hours, separation_deg
+from borkedsight.solver import SolveResult
+from borkedsight.wcs import TanWcs
 
 WIDTH, HEIGHT = 1280, 960
 TRUE_BORESIGHT = (905.0, 212.0)   # main scope is ~ 0.4 deg off the guide-image center
@@ -132,7 +132,7 @@ class CenteringTests(unittest.TestCase):
             self.assertLess(separation_deg(*self.mount.truth(), *target) * 3600, ctl.tolerance_arcsec)
             self.assertEqual(self.mount.syncs, 0)
 
-            # What Stellarium is told matches the truth, not the mount's belief.
+            # What the star-chart app is told matches the truth, not the mount's belief.
             rep = ctl.reported_position()
             self.assertLess(separation_deg(*rep, *self.mount.truth()) * 3600, 1)
 
@@ -168,7 +168,7 @@ class CenteringTests(unittest.TestCase):
 
     def test_solve_failure_is_reported_not_fatal(self):
         async def scenario():
-            from stellarmatium.solver import SolveError
+            from borkedsight.solver import SolveError
 
             async def bad(path, hint):
                 raise SolveError("plate solve failed: clouds")

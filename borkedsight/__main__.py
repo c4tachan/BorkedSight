@@ -1,4 +1,4 @@
-"""Entry point: python -m stellarmatium [-c config.json]"""
+"""Entry point: python -m borkedsight [-c config.json]"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .preview import AVAILABLE as PREVIEW_AVAILABLE, Previewer
 from .solver import make_solver
 from .web import WebServer
 
-log = logging.getLogger("stellarmatium")
+log = logging.getLogger("borkedsight")
 
 
 async def run(cfg: dict) -> None:
@@ -70,13 +70,13 @@ async def run(cfg: dict) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="stellarmatium", description=__doc__)
+    ap = argparse.ArgumentParser(prog="borkedsight", description=__doc__)
     ap.add_argument("-c", "--config", help="JSON config file (see config.example.json)")
     ap.add_argument("-v", "--verbose", action="store_true", help="debug logging (incl. LX200/INDI traffic)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
-    log.info("StellarMatium %s starting", __version__)
+    log.info("BorkedSight %s starting", __version__)
     try:
         asyncio.run(run(load_config(args.config)))
     except KeyboardInterrupt:

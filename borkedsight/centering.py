@@ -13,7 +13,7 @@ Pointing offsets
 In the default "offset" mode we never sync the mount. We remember, per pier side,
 the difference between where the mount *thinks* it points and where the solve
 says the main scope *actually* points, and apply it to gotos and to the position
-reported to Stellarium. That keeps EQMod's alignment model clean.
+reported to the star-chart app. That keeps EQMod's alignment model clean.
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ class Controller:
         return self.offsets.get(self.pier_key(), (0.0, 0.0))
 
     def reported_position(self) -> tuple[float, float] | None:
-        """Best estimate of where the main scope points (JNow) - what Stellarium shows."""
+        """Best estimate of where the main scope points (JNow) - what the star-chart app shows."""
         pos = self.mount.position()
         if pos is None or pos[0] is None:
             return None

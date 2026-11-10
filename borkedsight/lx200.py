@@ -1,4 +1,4 @@
-"""A Meade LX200 emulator over TCP, for Stellarium Mobile Plus / SkySafari / Stellarium desktop.
+"""A Meade LX200 emulator over TCP for star-chart apps (Stellarium Mobile Plus, SkySafari, etc.).
 
 The phone sees an ordinary LX200 mount. Position queries return the solved
 (true) pointing; gotos start the goto + plate-solve centering sequence.
@@ -106,7 +106,7 @@ class Lx200Session:
             if self.pending_ra is None or self.pending_dec is None:
                 return "2No target#"
             ra, dec = self._from_client(self.pending_ra, self.pending_dec)
-            err = self.ctl.goto(ra, dec, label="Stellarium")
+            err = self.ctl.goto(ra, dec, label="app target")
             return "0" if not err else f"1{err}#"
         if cmd == "CM" or cmd == "CS":
             if self.pending_ra is not None and self.pending_dec is not None:
