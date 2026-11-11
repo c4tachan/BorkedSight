@@ -6,7 +6,14 @@ The guide scope and main scope are never perfectly parallel. Instead of an RA/De
 offset (which rotates with the sky and flips at the meridian) we store the *pixel*
 in the guide-camera image that the main scope is looking at. Every solve then
 answers "where is the main scope pointing?" by evaluating the plate solution at
-that pixel. It stays valid as long as both scopes are rigidly attached.
+that pixel.
+
+That pixel would be the same on both sides of the meridian if the scopes were
+perfectly rigid, but they aren't: after a meridian flip gravity pulls the other way,
+so guide-scope rings, the focuser/diagonal or a moving primary mirror shift the main
+scope relative to the guide scope (by arcminutes on light hardware). So we keep one
+calibration per pier side. A side that hasn't been calibrated yet borrows the most
+recent calibration from the other side, which is close but not exact.
 
 Pointing offsets
 ----------------
@@ -46,6 +53,7 @@ class Boresight:
     height: int
     created: float
     reference: str = ""
+    pier: str = ""        # pier side it was measured on ("east"/"west"; "" if unknown)
 
     def scaled(self, width: int, height: int) -> tuple[float, float]:
         """Boresight pixel for an image of a different size (e.g. binning changed)."""
@@ -88,7 +96,7 @@ class Controller:
         self._goto_in_flight = False      # a goto sent by us that may not show as Busy yet
         self._last_motion = 0.0           # monotonic time of the last manual move / aborted slew
         self._calib_path = self.data_dir / "calibration.json"
-        self.boresight = self._load_boresight()
+        self.boresights: dict[str, Boresight] = self._load_boresights()   # pier key -> calibration
 
     # ------------------------------------------------------------- settings
 
@@ -115,6 +123,21 @@ class Controller:
 
     def current_offset(self) -> tuple[float, float]:
         return self.offsets.get(self.pier_key(), (0.0, 0.0))
+
+    @property
+    def boresight(self) -> Boresight | None:
+        """The calibration in use on the current pier side: its own if it has one, else
+        the most recent one from the other side (better than the image center)."""
+        own = self.boresights.get(self.pier_key())
+        if own is not None:
+            return own
+        return max(self.boresights.values(), key=lambda b: b.created, default=None)
+
+    def _boresight_status(self) -> dict | None:
+        b = self.boresight
+        if b is None:
+            return None
+        return asdict(b) | {"borrowed": self.boresights.get(self.pier_key()) is not b}
 
     def reported_position(self) -> tuple[float, float] | None:
         """Best estimate of where the main scope points (JNow) - what the star-chart app shows."""
@@ -148,7 +171,8 @@ class Controller:
             "pier_side": self.mount.pier_side(),
             "offsets_arcmin": {k: [round(v[0] * 15 * 60, 2), round(v[1] * 60, 2)]
                                for k, v in self.offsets.items()},
-            "boresight": asdict(self.boresight) if self.boresight else None,
+            "boresight": self._boresight_status(),
+            "boresights": {k: asdict(v) for k, v in self.boresights.items()},
             "last": self.last,
             "frame": self.frame,
             "preview": self.previewer is not None,
@@ -263,9 +287,9 @@ class Controller:
         self.event("Pointing offsets cleared")
 
     def clear_calibration(self) -> None:
-        self.boresight = None
+        self.boresights.clear()
         self._calib_path.unlink(missing_ok=True)
-        self.event("Boresight calibration cleared (using image center)")
+        self.event("Boresight calibrations cleared, both pier sides (using image center)")
 
     async def abort(self) -> None:
         task = self._task
@@ -412,8 +436,9 @@ class Controller:
 
     def _boresight_px(self, width: int, height: int) -> tuple[float, float]:
         """Guide-image pixel the main scope looks through (image center if uncalibrated)."""
-        if self.boresight:
-            return self.boresight.scaled(width, height)
+        b = self.boresight
+        if b:
+            return b.scaled(width, height)
         return (width + 1) / 2, (height + 1) / 2
 
     async def _show_frame(self, fits: bytes, exposure: float, wcs=None, target=None,
@@ -441,23 +466,36 @@ class Controller:
     async def _calibrate(self, ref: tuple[float, float], label: str) -> None:
         self._set("calibrating", f"main scope on {label or 'reference'}: exposing")
         m = await self._measure()
+        side = self.pier_key()
         ref2k = jnow_to_j2000(*ref)
         x, y = m.wcs.world_to_pix(*ref2k)
         off_image = not (0.5 <= x <= m.width + 0.5 and 0.5 <= y <= m.height + 0.5)
-        prev = self.boresight
-        if prev is not None:     # keep one step of undo: a sync on the wrong star overwrites this
-            self._calib_path.with_name("calibration.prev.json").write_text(json.dumps(asdict(prev), indent=2))
-        self.boresight = Boresight(x, y, m.width, m.height, time.time(), label)
-        self._calib_path.write_text(json.dumps(asdict(self.boresight), indent=2))
+        prev = self.boresights.get(side)
+        other = self.boresights.get({"east": "west", "west": "east"}.get(side, ""))
+        if self._calib_path.exists():   # one step of undo: a sync on the wrong star overwrites this
+            self._calib_path.with_name("calibration.prev.json").write_text(self._calib_path.read_text())
+        self.boresights[side] = Boresight(x, y, m.width, m.height, time.time(), label,
+                                          "" if side == "any" else side)
+        self._save_boresights()
         # The mount's belief vs the known truth gives us the pointing offset for free.
-        self.offsets[self.pier_key()] = (wrap_hours(ref[0] - m.mount[0]), ref[1] - m.mount[1])
+        self.offsets[side] = (wrap_hours(ref[0] - m.mount[0]), ref[1] - m.mount[1])
+        arcmin_per_px = m.wcs.pixel_scale_arcsec / 60
+
+        def dist(b: Boresight) -> float:
+            bx, by = b.scaled(m.width, m.height)
+            return ((x - bx) ** 2 + (y - by) ** 2) ** 0.5 * arcmin_per_px
+
         cx, cy = (m.width + 1) / 2, (m.height + 1) / 2
-        shift = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 * m.wcs.pixel_scale_arcsec / 60
-        msg = f"boresight pixel ({x:.1f}, {y:.1f}), {shift:.1f}' from guide-image center"
+        shift = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 * arcmin_per_px
+        where = "" if side == "any" else f" for pier {side}"
+        msg = f"boresight pixel ({x:.1f}, {y:.1f}){where}, {shift:.1f}' from guide-image center"
         if prev is not None:
-            px, py = prev.scaled(m.width, m.height)
-            moved = ((x - px) ** 2 + (y - py) ** 2) ** 0.5 * m.wcs.pixel_scale_arcsec / 60
-            msg += f", moved {moved:.1f}' from the previous calibration"
+            msg += f", moved {dist(prev):.1f}' from the previous calibration"
+        if other is not None:
+            # How far the main scope shifts relative to the guide scope across a meridian flip.
+            msg += f", {dist(other):.1f}' from the other pier side's"
+        elif side != "any":
+            msg += "; calibrate once on the other side of the meridian too"
         if off_image:
             msg += " - outside the guide frame; works, but check the guide scope is roughly aligned"
         self._set("calibrated", msg)
@@ -517,14 +555,22 @@ class Controller:
             "boresight_px": [round(m.boresight_px[0], 1), round(m.boresight_px[1], 1)],
         }
 
-    def _load_boresight(self) -> Boresight | None:
+    def _save_boresights(self) -> None:
+        self._calib_path.write_text(json.dumps({k: asdict(v) for k, v in self.boresights.items()}, indent=2))
+
+    def _load_boresights(self) -> dict[str, Boresight]:
+        """calibration.json maps pier side -> calibration. Older versions stored a single
+        calibration; it becomes "any", which stands in on a side until that side is calibrated."""
         try:
-            return Boresight(**json.loads(self._calib_path.read_text()))
+            data = json.loads(self._calib_path.read_text())
+            if "x" in data:
+                return {"any": Boresight(**data)}
+            return {k: Boresight(**v) for k, v in data.items()}
         except FileNotFoundError:
-            return None
+            return {}
         except Exception as e:
             log.warning("Ignoring unreadable calibration file: %s", e)
-            return None
+            return {}
 
 
 _STAT_KEYS = ("stars", "hfr", "peak", "background")

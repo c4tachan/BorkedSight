@@ -122,12 +122,15 @@ class SimSolver:
     def __init__(self, mount):
         self.mount = mount
         self.calls = 0
+        self.boresight_by_pier = {}
 
     async def solve(self, path, hint):
         self.calls += 1
         ra2k, dec2k = jnow_to_j2000(*self.mount.truth())
         c, s = math.cos(ROTATION), math.sin(ROTATION)
-        wcs = TanWcs(ra2k * 15, dec2k, *TRUE_BORESIGHT, -SCALE * c, SCALE * s, SCALE * s, SCALE * c)
+        # Flexure: the main scope's pixel in the guide image can differ per pier side.
+        bore = self.boresight_by_pier.get(self.mount.pier, TRUE_BORESIGHT)
+        wcs = TanWcs(ra2k * 15, dec2k, *bore, -SCALE * c, SCALE * s, SCALE * s, SCALE * c)
         return SolveResult(wcs, 0.1)
 
 
@@ -547,6 +550,77 @@ class CenteringTests(unittest.TestCase):
             self.assertIn("moved 0.0' from the previous calibration", ctl.detail)
             prev = Path(self.tmp.name) / "calibration.prev.json"
             self.assertIn('"reference": "first"', prev.read_text())
+        asyncio.run(scenario())
+
+    def test_calibration_per_pier_side(self):
+        """Flexure moves the main scope's pixel across a meridian flip: each side keeps its own."""
+        flexed = (TRUE_BORESIGHT[0] + 40, TRUE_BORESIGHT[1] - 25)   # ~3' shift on pier east
+        self.solver.boresight_by_pier["east"] = flexed
+
+        async def scenario():
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            ctl.calibrate(star, "west star")
+            await self.finish(ctl)
+            self.assertIn("for pier west", ctl.detail)
+            self.assertIn("calibrate once on the other side", ctl.detail)
+
+            # Flip: the east side borrows the west calibration until calibrated itself...
+            self.mount.pier = "east"
+            self.assertEqual(ctl.boresight.pier, "west")
+            self.assertTrue(ctl.status()["boresight"]["borrowed"])
+            # ...which misses by the flexure.
+            target = (10.14, 11.97)
+            ctl.goto(*target)
+            await self.finish(ctl)
+            miss = separation_deg(*self.mount.truth(), *target) * 3600
+            self.assertAlmostEqual(miss, math.hypot(40, 25) * 3.87, delta=30)
+
+            self.mount.point_truly_at(*star)
+            ctl.calibrate(star, "east star")
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "calibrated", ctl.detail)
+            self.assertNotIn("previous", ctl.detail)
+            self.assertRegex(ctl.detail, r"\d+\.\d' from the other pier side's")
+            self.assertAlmostEqual(ctl.boresight.x, flexed[0], places=2)
+            self.assertFalse(ctl.status()["boresight"]["borrowed"])
+
+            ctl.goto(*target)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "centered", ctl.detail)
+            self.assertLess(separation_deg(*self.mount.truth(), *target) * 3600, ctl.tolerance_arcsec)
+
+            # Back on the west side, its own calibration is untouched.
+            self.mount.pier = "west"
+            self.assertAlmostEqual(ctl.boresight.x, TRUE_BORESIGHT[0], places=2)
+            # Both survive a restart.
+            again = self.make_controller()
+            self.assertEqual(sorted(again.boresights), ["east", "west"])
+
+            ctl.clear_calibration()
+            self.assertIsNone(ctl.boresight)
+            self.assertFalse((Path(self.tmp.name) / "calibration.json").exists())
+        asyncio.run(scenario())
+
+    def test_legacy_single_calibration_file_is_used_on_both_sides(self):
+        (Path(self.tmp.name) / "calibration.json").write_text(
+            '{"x": 534.2, "y": 1014.9, "width": 1280, "height": 960, "created": 1.0, "reference": "old"}')
+        ctl = self.make_controller()
+        self.assertEqual(ctl.boresight.reference, "old")
+        self.mount.pier = "east"
+        self.assertEqual(ctl.boresight.reference, "old")
+
+        async def scenario():
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            ctl.calibrate(star, "new east")
+            await self.finish(ctl)
+            self.assertEqual(ctl.boresight.reference, "new east")
+            self.mount.pier = "west"           # borrows the newest calibration, not the old one
+            self.assertEqual(ctl.boresight.reference, "new east")
+            prev = (Path(self.tmp.name) / "calibration.prev.json").read_text()
+            self.assertIn('"reference": "old"', prev)
         asyncio.run(scenario())
 
 if __name__ == "__main__":

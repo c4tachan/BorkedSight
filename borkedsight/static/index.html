@@ -70,7 +70,8 @@
     <ol>
       <li>Go to a bright star from your star-chart app.</li>
       <li>Center it in the <b>main</b> scope (eyepiece or camera) with the arrow buttons.</li>
-      <li>Press Calibrate. Repeat only if the guide scope is remounted.</li>
+      <li>Press Calibrate (or Sync in the app). Do this once on each side of the meridian;
+        repeat only if the guide scope is remounted.</li>
     </ol>
     <div class="buttons">
       <button onclick="act('calibrate')">Calibrate on target</button>
@@ -142,8 +143,12 @@ async function refresh() {
   $('pier').textContent = s.pier_side || 'unknown';
   const off = Object.entries(s.offsets_arcmin || {}).map(([k, v]) => `${k}: RA ${v[0]}′ Dec ${v[1]}′`).join(', ');
   $('offset').textContent = off || 'none (mode: ' + s.mode + ')';
-  $('bore').textContent = s.boresight
-    ? `(${s.boresight.x.toFixed(1)}, ${s.boresight.y.toFixed(1)}) on ${s.boresight.width}×${s.boresight.height}${s.boresight.reference ? ' – ' + s.boresight.reference : ''}`
+  const B = s.boresight;
+  const sides = Object.keys(s.boresights || {}).filter(k => k !== 'any');
+  $('bore').textContent = B
+    ? `(${B.x.toFixed(1)}, ${B.y.toFixed(1)}) on ${B.width}×${B.height}${B.reference ? ' – ' + B.reference : ''}`
+      + (B.borrowed ? ` – borrowed${B.pier ? ' from pier ' + B.pier : ''}: calibrate on this side` : '')
+      + (sides.length ? ` (calibrated: ${sides.join(', ')})` : '')
     : 'not calibrated (using image center)';
   const L = s.last;
   $('last').textContent = L

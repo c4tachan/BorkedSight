@@ -115,7 +115,7 @@ Examples:
 * **SkySafari Plus/Pro:** Settings → Telescope → Meade LX200 Classic or Autostar, Wi-Fi,
   the IP and port above.
 
-## Calibrate once
+## Calibrate once per side of the meridian
 
 1. From your star-chart app, slew to a bright star.
 2. Center it in the **main** scope (eyepiece or camera) using the app's arrow buttons or the
@@ -129,8 +129,15 @@ app's Sync to only correct the pointing offset (no solve). If the solve fails, t
 kept and the web page says the boresight wasn't calibrated.
 
 This stores the guide-image pixel the main scope looks through, in
-`~/.local/share/borkedsight/calibration.json`. Recalibrate only if you move or remount the
-guide scope, or change its camera rotation. Changing binning is handled automatically.
+`~/.local/share/borkedsight/calibration.json`. Do it once with the scope pointing east and
+once pointing west: after a meridian flip gravity pulls the other way, and flexure in the
+guide-scope rings, the focuser or diagonal, or a shifting primary mirror (SCTs, Maks) moves
+the main scope relative to the guide scope, often by a few arcminutes. Each pier side keeps
+its own calibration. Until a side has been calibrated it borrows the other side's, and the
+web page says so. Calibrating the second side reports how far apart the two are.
+
+Recalibrate only if you move or remount the guide scope, or change its camera rotation.
+Changing binning is handled automatically.
 
 ## How correction works
 
@@ -143,7 +150,8 @@ guide scope, or change its camera rotation. Changing binning is handled automati
 
 Each goto is: slew, then up to `max_iterations` × (settle → expose → solve → correct),
 stopping when the error is below `tolerance_arcsec`. If a solve fails, it retries once with a
-longer exposure.
+longer exposure. Colour frames are solved with ASTAP downsampling 2× (`-z 2`), falling back to
+no downsampling, which dense Milky Way fields sometimes need.
 
 Pressing an arrow button in the app stops the goto or centering in progress, so the loop
 doesn't fight you. Focus mode keeps running while you nudge.

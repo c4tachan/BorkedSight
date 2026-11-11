@@ -122,13 +122,14 @@ class AstapSolver(_ScaleMemory):
         radii = list(self.cfg.get("search_radius_deg", [8, 30])) if hint else [180]
         start = time.monotonic()
         last = ""
-        for radius in radii:
+        attempts = [(r, z) for r in radii for z in self._downsample_steps(header)]
+        for radius, z in attempts:
             ini = fits_path.with_suffix(".ini")
             wcs_file = fits_path.with_suffix(".wcs")
             for f in (ini, wcs_file):
                 f.unlink(missing_ok=True)
             cmd = [self.exe, "-f", str(fits_path), "-r", str(radius),
-                   "-fov", f"{fov:.3f}" if fov else "0", "-z", str(self._downsample(header)), "-wcs"]
+                   "-fov", f"{fov:.3f}" if fov else "0", "-z", str(z), "-wcs"]
             if hint:
                 cmd += ["-ra", f"{hint[0]:.6f}", "-spd", f"{hint[1] + 90.0:.6f}"]
             if self.cfg.get("database_dir"):
@@ -146,16 +147,21 @@ class AstapSolver(_ScaleMemory):
                 self._learn(header, result, fov)
                 return SolveResult(result, time.monotonic() - start)
             last = out.strip().splitlines()[-1] if out.strip() else f"exit code {code}"
-            log.info("ASTAP: no solution at radius %s deg (%s)", radius, last)
+            log.info("ASTAP: no solution at radius %s deg, downsample %s (%s)", radius, z, last)
         raise self._fail(last, fov)
 
-    def _downsample(self, header: dict) -> int:
-        """ASTAP -z factor. Raw colour frames need 2: at 1x1 ASTAP's star detection trips
-        over the Bayer checkerboard (an SV905C frame with 26 stars: "Only 2 stars found")."""
+    def _downsample_steps(self, header: dict) -> list[int]:
+        """ASTAP -z factors to try, in order.
+
+        Raw colour frames usually need 2: at 1x1 ASTAP's star detection can trip over the
+        Bayer checkerboard (an SV905C frame with 26 stars: "Only 2 stars found"). But 2x2
+        sometimes loses the match in a dense Milky Way field (an SV905C frame in Cepheus
+        with ~100 stars: no solution at 2, solved at 1), so fall back to 1.
+        """
         configured = int(self.cfg.get("downsample", 0) or 0)
         if configured:
-            return configured
-        return 2 if header.get("BAYERPAT") else 0
+            return [configured]
+        return [2, 1] if header.get("BAYERPAT") else [0]
 
     @staticmethod
     def _read_ini(ini: Path) -> TanWcs | None:

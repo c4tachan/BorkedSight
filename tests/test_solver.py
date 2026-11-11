@@ -66,6 +66,9 @@ def _fits_with(*cards: str) -> bytes:
 
 class AstapCommandTests(unittest.TestCase):
     def astap_args(self, fits: bytes, cfg=None) -> list[str]:
+        return self.astap_calls(fits, cfg)[0]
+
+    def astap_calls(self, fits: bytes, cfg=None) -> list[list[str]]:
         calls = []
 
         async def fake_run(cmd, timeout):
@@ -80,11 +83,24 @@ class AstapCommandTests(unittest.TestCase):
                 await s.solve(path, (14.96, 76.7))
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(scenario(tmp))
-        return calls[0]
+        return calls
+
+    @staticmethod
+    def attempts(calls) -> list[tuple[str, str]]:
+        return [(c[c.index("-r") + 1], c[c.index("-z") + 1]) for c in calls]
 
     def test_colour_frames_are_binned_for_astap(self):
         cmd = self.astap_args(_fits_with("BAYERPAT= 'GRBG    '"))
         self.assertEqual(cmd[cmd.index("-z") + 1], "2")
+
+    def test_colour_frames_fall_back_to_no_binning(self):
+        calls = self.astap_calls(_fits_with("BAYERPAT= 'GRBG    '"))
+        self.assertEqual(self.attempts(calls), [("8", "2"), ("8", "1"), ("30", "2"), ("30", "1")])
+
+    def test_mono_and_configured_downsample_have_no_fallback(self):
+        self.assertEqual(self.attempts(self.astap_calls(_fits_with())), [("8", "0"), ("30", "0")])
+        calls = self.astap_calls(_fits_with("BAYERPAT= 'GRBG    '"), {"downsample": 3})
+        self.assertEqual(self.attempts(calls), [("8", "3"), ("30", "3")])
 
     def test_mono_frames_use_astap_auto(self):
         cmd = self.astap_args(_fits_with())
