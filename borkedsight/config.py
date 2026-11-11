@@ -51,7 +51,12 @@ DEFAULTS: dict = {
         "exposure_s": 1.0,          # default for the web page's focus loop
         "max_minutes": 15,          # the loop stops itself so it can't hog the camera forever
     },
-    "lx200": {"host": "0.0.0.0", "port": 4030, "epoch": "jnow"},
+    "lx200": {
+        "host": "0.0.0.0", "port": 4030, "epoch": "jnow",
+        # The app's Sync also calibrates the boresight (a guide-camera solve, a few seconds).
+        # Off: Sync only corrects the pointing offset, instantly.
+        "sync_calibrates": True,
+    },
     "web": {"host": "0.0.0.0", "port": 8095},
     "data_dir": "~/.local/share/borkedsight",
 }

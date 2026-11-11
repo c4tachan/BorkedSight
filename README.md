@@ -120,7 +120,13 @@ Examples:
 1. From your star-chart app, slew to a bright star.
 2. Center it in the **main** scope (eyepiece or camera) using the app's arrow buttons or the
    hand pad.
-3. Press **Calibrate on target** on the web page.
+3. Press **Sync** in the app (with the star still selected), or **Calibrate on target** on
+   the web page.
+
+Sync from the app updates the reported position immediately, then waits `mount.settle_s`,
+solves a guide frame and calibrates. Set `lx200.sync_calibrates` to `false` if you want the
+app's Sync to only correct the pointing offset (no solve). If the solve fails, the sync is
+kept and the web page says the boresight wasn't calibrated.
 
 This stores the guide-image pixel the main scope looks through, in
 `~/.local/share/borkedsight/calibration.json`. Recalibrate only if you move or remount the
@@ -138,6 +144,9 @@ guide scope, or change its camera rotation. Changing binning is handled automati
 Each goto is: slew, then up to `max_iterations` × (settle → expose → solve → correct),
 stopping when the error is below `tolerance_arcsec`. If a solve fails, it retries once with a
 longer exposure.
+
+Pressing an arrow button in the app stops the goto or centering in progress, so the loop
+doesn't fight you. Focus mode keeps running while you nudge.
 
 ## Camera robustness
 

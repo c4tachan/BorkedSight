@@ -73,7 +73,8 @@ class FakeController:
         self.mount = FakeMount()
         self.gotos = []
         self.syncs = []
-        self.busy = False
+        self.immediate_syncs = []
+        self.moving = False
 
     def reported_position(self):
         return (5 + 35 / 60 + 17 / 3600, -(5 + 23 / 60 + 28 / 3600))
@@ -82,8 +83,14 @@ class FakeController:
         self.gotos.append((ra, dec))
         return None if dec > -80 else "Object below horizon limit"
 
-    def sync_to(self, ra, dec):
+    def sync_to(self, ra, dec, announce=True):
+        self.immediate_syncs.append((ra, dec))
+
+    async def app_sync(self, ra, dec):
         self.syncs.append((ra, dec))
+
+    async def manual_move(self, d, start):
+        await self.mount.move(d, start)
 
     async def abort(self):
         self.gotos.append("abort")
@@ -122,10 +129,19 @@ class Lx200Tests(unittest.TestCase):
         ctl = FakeController()
         s = Lx200Session(ctl)
         self.assertEqual(s.feed(b":Sr 01:00:00#:Sd +10*00:00#:CM#"), b"11Coordinates     matched.        #")
-        self.assertEqual(len(ctl.syncs), 1)
+        self.assertEqual(ctl.immediate_syncs, [(1.0, 10.0)])   # before any :GR# that follows
+        asyncio.run(self._drain(s))       # replied before the sync (and its solve) ran
+        self.assertEqual(ctl.syncs, [(1.0, 10.0)])
         s.feed(b":RS#:Mn#:Qn#")
         asyncio.run(self._drain(s))
         self.assertEqual(ctl.mount.moves, [("rate", 1.0), ("n", True), ("n", False)])
+
+    def test_slewing_query(self):
+        ctl = FakeController()
+        s = Lx200Session(ctl)
+        self.assertEqual(s.feed(b":D#"), b"#")
+        ctl.moving = True
+        self.assertEqual(s.feed(b":D#"), b"#")
 
     @staticmethod
     async def _drain(s):

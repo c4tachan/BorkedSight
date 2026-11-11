@@ -110,16 +110,20 @@ class Lx200Session:
             return "0" if not err else f"1{err}#"
         if cmd == "CM" or cmd == "CS":
             if self.pending_ra is not None and self.pending_dec is not None:
-                self.ctl.sync_to(*self._from_client(self.pending_ra, self.pending_dec))
+                target = self._from_client(self.pending_ra, self.pending_dec)
+                # Offset now, so a :GR# in the same packet already sees it; stopping tasks
+                # and the calibration solve run after the reply (apps time out waiting).
+                self.ctl.sync_to(*target)
+                self.actions.append(self.ctl.app_sync(*target))
             return "" if cmd == "CS" else "Coordinates     matched.        #"
         if cmd == "Q":
             self.actions.append(self.ctl.abort())
             return ""
         if cmd in ("Qn", "Qs", "Qe", "Qw"):
-            self.actions.append(self.ctl.mount.move(cmd[1], False))
+            self.actions.append(self.ctl.manual_move(cmd[1], False))
             return ""
         if cmd in ("Mn", "Ms", "Me", "Mw"):
-            self.actions.append(self.ctl.mount.move(cmd[1], True))
+            self.actions.append(self.ctl.manual_move(cmd[1], True))   # also stops centering
             return ""
         if cmd in ("RG", "RC", "RM", "RS"):
             self.actions.append(self.ctl.mount.set_slew_rate({"RG": 0.0, "RC": 0.33, "RM": 0.66, "RS": 1.0}[cmd]))
@@ -131,7 +135,7 @@ class Lx200Session:
             self.high_precision = not self.high_precision
             return "HIGH PRECISION" if self.high_precision else "LOW  PRECISION"
         if cmd == "D":
-            return ("\x7f#" if self.ctl.busy or self.ctl.mount.is_slewing() else "#")
+            return ("\x7f#" if self.ctl.moving or self.ctl.mount.is_slewing() else "#")
         if cmd == "GVP":
             return "Autostar#"
         if cmd == "GVN":

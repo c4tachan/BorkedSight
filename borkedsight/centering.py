@@ -85,6 +85,8 @@ class Controller:
         self.frame: dict | None = None     # last guide frame (solved or not): stats for the page
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
+        self._goto_in_flight = False      # a goto sent by us that may not show as Busy yet
+        self._last_motion = 0.0           # monotonic time of the last manual move / aborted slew
         self._calib_path = self.data_dir / "calibration.json"
         self.boresight = self._load_boresight()
 
@@ -125,6 +127,12 @@ class Controller:
     @property
     def busy(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    @property
+    def moving(self) -> bool:
+        """A goto or centering is under way: what the app's "slewing?" query (:D#) reports.
+        Calibrating, solving and focusing don't move the mount, so they don't count."""
+        return self.busy and self.state in ("slewing", "centering")
 
     def status(self) -> dict:
         rep = self.reported_position()
@@ -212,13 +220,43 @@ class Controller:
         self._start(self._calibrate(ref, label or self.target_label))
         return None
 
-    def sync_to(self, ra: float, dec: float) -> None:
-        """Declare that the main scope points at (ra, dec) JNow, without a solve (LX200 :CM#)."""
+    async def manual_move(self, direction: str, start: bool) -> None:
+        """The app's arrow buttons (LX200 :Mn# .. :Qw#).
+
+        Pressing one means the user has taken over, so it stops any goto, centering,
+        calibration or solve in progress: a loop correcting toward the target (or an
+        exposure taken while the mount moves) would only fight them. The focus loop keeps
+        running; nudging a star into view while focusing is normal.
+        """
+        if start:
+            await self._take_over("manual move")
+        self._last_motion = time.monotonic()
+        await self.mount.move(direction, start)
+
+    async def app_sync(self, ra: float, dec: float) -> None:
+        """The app's Sync (LX200 :CM#): the user has (ra, dec) JNow centered in the main scope.
+
+        The LX200 session also calls sync_to() before replying, so a position query in the
+        same packet already sees the new offset. This stops any goto/centering, (re)applies
+        the sync (a stopped task may have moved the mount since) and, unless
+        lx200.sync_calibrates is off, solves a guide frame to calibrate the boresight
+        against the same star. If that solve fails, the sync still stands.
+        """
+        await self._take_over("sync")
+        self.sync_to(ra, dec, announce=False)
+        if self.cfg["lx200"].get("sync_calibrates", True):
+            if self.busy and self.state == "focusing":
+                self.event("Focus loop stopped to calibrate on the synced star")
+            self._start(self._sync_calibrate((ra, dec)))
+
+    def sync_to(self, ra: float, dec: float, announce: bool = True) -> None:
+        """Declare that the main scope points at (ra, dec) JNow, without a solve."""
         pos = self.mount.position()
         if pos is None or pos[0] is None:
             return
         self.offsets[self.pier_key()] = (wrap_hours(ra - pos[0]), dec - pos[1])
-        self.event(f"Manual sync to {format_ra(ra)} {format_dec(dec)}")
+        if announce:
+            self.event(f"Manual sync to {format_ra(ra)} {format_dec(dec)}")
 
     def clear_offsets(self) -> None:
         self.offsets.clear()
@@ -241,6 +279,48 @@ class Controller:
                 self._set("idle", "aborted")
 
     # ------------------------------------------------------------- tasks
+
+    async def _take_over(self, why: str) -> bool:
+        """Hand control to the user: stop the current task (except focusing) and any goto
+        it started. Returns True if a task was stopped.
+
+        Doesn't wait for the task's camera cleanup: the LX200 link handles commands one at
+        a time, and the arrow's release (:Qn#) must not queue behind a camera abort.
+        """
+        task = self._task
+        if task is None or task.done() or self.state == "focusing":
+            return False
+        was, goto_sent = self.state, self._goto_in_flight
+        _cancel(task)
+        # A goto we just sent may not show as Busy yet, so don't rely on is_slewing() alone.
+        if goto_sent or self.mount.is_slewing():
+            await self.mount.abort()
+            await self.mount.set_tracking(True)    # EQMod's abort stops tracking too
+            self._last_motion = time.monotonic()
+        if self._task is task:
+            if was == "calibrating":
+                self._set("idle", f"calibration cancelled ({why}): center the star, then Sync again")
+            else:
+                self._set("idle", f"{was} stopped: {why}")
+        return True
+
+    async def _mount_goto(self, ra: float, dec: float) -> None:
+        self._goto_in_flight = True
+        try:
+            await self.mount.goto(ra, dec)
+        finally:
+            self._goto_in_flight = False
+
+    async def _sync_calibrate(self, ref: tuple[float, float]) -> None:
+        # Settle only if the mount moved recently (arrow nudges just before Sync).
+        wait = float(self.cfg["mount"].get("settle_s", 2.0)) - (time.monotonic() - self._last_motion)
+        if wait > 0:
+            self._set("calibrating", "letting the mount settle after moving")
+            await asyncio.sleep(wait)
+        try:
+            await self._calibrate(ref, "synced star")
+        except SolveError as e:
+            self._set("failed", f"synced, but boresight not calibrated: {e}")
 
     def _start(self, coro) -> None:
         prev = self._task if self.busy else None
@@ -270,7 +350,7 @@ class Controller:
         dra, ddec = self.current_offset()
         cmd = (norm_hours(target[0] - dra), clamp_dec(target[1] - ddec))
         self._set("slewing", f"to {self.target_label or 'target'} {format_ra(target[0])} {format_dec(target[1])}")
-        await self.mount.goto(*cmd)
+        await self._mount_goto(*cmd)
         if not center:
             self._set("idle", "slew complete (centering off)")
             return
@@ -299,7 +379,7 @@ class Controller:
                 dra, ddec = self.current_offset()
                 cmd = (norm_hours(target[0] - dra), clamp_dec(target[1] - ddec))
             self._set("centering", f"iteration {i}: off by {err:.0f}\", correcting")
-            await self.mount.goto(*cmd)
+            await self._mount_goto(*cmd)
         self._set("failed", f"still {err:.0f}\" off after {max_iter} iterations "
                             f"(tolerance {self.tolerance_arcsec:.0f}\")")
 
@@ -364,6 +444,9 @@ class Controller:
         ref2k = jnow_to_j2000(*ref)
         x, y = m.wcs.world_to_pix(*ref2k)
         off_image = not (0.5 <= x <= m.width + 0.5 and 0.5 <= y <= m.height + 0.5)
+        prev = self.boresight
+        if prev is not None:     # keep one step of undo: a sync on the wrong star overwrites this
+            self._calib_path.with_name("calibration.prev.json").write_text(json.dumps(asdict(prev), indent=2))
         self.boresight = Boresight(x, y, m.width, m.height, time.time(), label)
         self._calib_path.write_text(json.dumps(asdict(self.boresight), indent=2))
         # The mount's belief vs the known truth gives us the pointing offset for free.
@@ -371,6 +454,10 @@ class Controller:
         cx, cy = (m.width + 1) / 2, (m.height + 1) / 2
         shift = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 * m.wcs.pixel_scale_arcsec / 60
         msg = f"boresight pixel ({x:.1f}, {y:.1f}), {shift:.1f}' from guide-image center"
+        if prev is not None:
+            px, py = prev.scaled(m.width, m.height)
+            moved = ((x - px) ** 2 + (y - py) ** 2) ** 0.5 * m.wcs.pixel_scale_arcsec / 60
+            msg += f", moved {moved:.1f}' from the previous calibration"
         if off_image:
             msg += " - outside the guide frame; works, but check the guide scope is roughly aligned"
         self._set("calibrated", msg)

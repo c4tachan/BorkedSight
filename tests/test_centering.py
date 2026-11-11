@@ -33,6 +33,10 @@ class SimMount:
         self.gotos = 0
         self.syncs = 0
         self.aborts = 0
+        self.moves = []
+        self.tracking = []
+        self.slewing = False
+        self.goto_delay = 0.0
         self.device = "Sim Mount"
 
     def truth(self):
@@ -51,10 +55,17 @@ class SimMount:
         return None
 
     def is_slewing(self):
-        return False
+        return self.slewing
+
+    async def move(self, direction, start):
+        self.moves.append((direction, start))
+
+    async def set_tracking(self, on):
+        self.tracking.append(on)
 
     async def goto(self, ra, dec):
         self.gotos += 1
+        await asyncio.sleep(self.goto_delay)
         self.belief = (ra, dec)
 
     async def sync(self, ra, dec):
@@ -358,6 +369,185 @@ class CenteringTests(unittest.TestCase):
             self.assertEqual(ctl.frame["exposure_s"], 2.0)
         asyncio.run(scenario())
 
+
+    # ------------------------------------------------- star-chart app arrows and Sync
+
+    async def _wait_exposing(self, ctl, state):
+        async def wait():
+            while not (ctl.state == state and self.camera.log and self.camera.log[-1][0] == "start"):
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait(), timeout=5)
+
+    def test_arrow_press_stops_centering_and_goto_slew(self):
+        async def scenario():
+            ctl = self.make_controller(camera=SimCamera(delay=1.0))
+            ctl.goto(10.14, 11.97)
+            await self._wait_exposing(ctl, "centering")
+            self.mount.slewing = True           # e.g. a correcting goto still under way
+            gotos = self.mount.gotos
+            await ctl.manual_move("e", True)
+            # The mount moves at once; the exposure's cleanup doesn't hold up the arrow.
+            self.assertEqual(self.mount.moves, [("e", True)])
+            self.assertEqual(self.mount.aborts, 1)
+            self.assertEqual(self.mount.tracking, [True])     # EQMod's abort stops tracking
+            self.assertEqual(ctl.state, "idle")
+            self.assertIn("manual move", ctl.detail)
+            await ctl.manual_move("e", False)
+            await asyncio.wait({ctl._task}, timeout=2)
+            self.assertIn(("aborted", 2.0), self.camera.log)
+            self.assertEqual(self.mount.gotos, gotos)   # no correction after the user took over
+            self.assertEqual(self.mount.moves, [("e", True), ("e", False)])
+        asyncio.run(scenario())
+
+    def test_arrow_press_while_idle_or_focusing_just_moves(self):
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=0.05))
+            await ctl.manual_move("n", True)
+            await ctl.manual_move("n", False)
+            self.assertEqual(ctl.state, "idle")
+            ctl.focus(0.5)
+            await self._wait_exposing(ctl, "focusing")
+            await ctl.manual_move("w", True)
+            self.assertEqual(ctl.state, "focusing")
+            self.assertTrue(ctl.busy)
+            self.assertEqual(self.mount.aborts, 0)
+            self.assertEqual(self.mount.moves, [("n", True), ("n", False), ("w", True)])
+            await ctl.stop()
+        asyncio.run(scenario())
+
+    def test_app_sync_calibrates_boresight(self):
+        async def scenario():
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            await ctl.app_sync(*star)
+            # The offset is applied before any solve, so the app's reticle jumps at once.
+            self.assertLess(separation_deg(*ctl.reported_position(), *star) * 3600, 1)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "calibrated", ctl.detail)
+            self.assertAlmostEqual(ctl.boresight.x, TRUE_BORESIGHT[0], places=2)
+            self.assertAlmostEqual(ctl.boresight.y, TRUE_BORESIGHT[1], places=2)
+            self.assertEqual(self.mount.syncs, 0)          # the mount's own model is untouched
+        asyncio.run(scenario())
+
+    def test_app_sync_without_calibration_is_instant(self):
+        async def scenario():
+            self.cfg["lx200"]["sync_calibrates"] = False
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            await ctl.app_sync(*star)
+            self.assertFalse(ctl.busy)
+            self.assertEqual(self.camera.log, [])
+            self.assertIsNone(ctl.boresight)
+            self.assertLess(separation_deg(*ctl.reported_position(), *star) * 3600, 1)
+        asyncio.run(scenario())
+
+    def test_app_sync_keeps_offset_when_solve_fails(self):
+        async def scenario():
+            from borkedsight.solver import SolveError
+
+            async def bad(path, hint):
+                raise SolveError("plate solve failed: clouds")
+            self.solver.solve = bad
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            await ctl.app_sync(*star)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "failed")
+            self.assertIn("synced, but boresight not calibrated", ctl.detail)
+            self.assertIn("clouds", ctl.detail)
+            self.assertIsNone(ctl.boresight)
+            self.assertLess(separation_deg(*ctl.reported_position(), *star) * 3600, 1)
+        asyncio.run(scenario())
+
+    def test_app_sync_interrupts_a_goto(self):
+        async def scenario():
+            ctl = self.make_controller(camera=SimCamera(delay=0.2))
+            ctl.goto(10.14, 11.97)
+            await self._wait_exposing(ctl, "centering")
+            star = (10.2, 12.3)
+            self.mount.point_truly_at(*star)
+            await ctl.app_sync(*star)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "calibrated", ctl.detail)
+            self.assertEqual(ctl.boresight.reference, "synced star")
+            self.assertAlmostEqual(ctl.boresight.x, TRUE_BORESIGHT[0], places=2)
+        asyncio.run(scenario())
+
+    def test_arrow_press_aborts_a_goto_not_yet_reported_busy(self):
+        async def scenario():
+            self.mount.goto_delay = 1.0          # driver hasn't set Busy yet: is_slewing() False
+            ctl = self.make_controller()
+            ctl.goto(10.14, 11.97)
+            await asyncio.sleep(0.05)
+            self.assertEqual(ctl.state, "slewing")
+            self.assertTrue(ctl._goto_in_flight)
+            await ctl.manual_move("n", True)
+            self.assertEqual(self.mount.aborts, 1)
+            self.assertEqual(self.mount.tracking, [True])
+            self.assertEqual(self.mount.moves, [("n", True)])
+            await asyncio.wait({ctl._task}, timeout=2)
+            self.assertFalse(ctl._goto_in_flight)
+            self.assertEqual(ctl.state, "idle")
+        asyncio.run(scenario())
+
+    def test_arrow_press_during_calibration_says_so(self):
+        async def scenario():
+            ctl = self.make_controller(camera=SimCamera(delay=1.0))
+            ctl.calibrate((5.92, 7.41), "Betelgeuse")
+            await self._wait_exposing(ctl, "calibrating")
+            await ctl.manual_move("s", True)
+            self.assertEqual(self.mount.aborts, 0)            # calibrating doesn't move the mount
+            self.assertIn("calibration cancelled", ctl.detail)
+            self.assertIn("Sync again", ctl.detail)
+            await asyncio.wait({ctl._task}, timeout=2)
+            self.assertIsNone(ctl.boresight)
+        asyncio.run(scenario())
+
+    def test_moving_only_while_goto_or_centering(self):
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=0.5))
+            self.assertFalse(ctl.moving)
+            ctl.goto(10.14, 11.97)
+            await self._wait_exposing(ctl, "centering")
+            self.assertTrue(ctl.moving)
+            await ctl.stop()
+            ctl.calibrate((5.92, 7.41))
+            await self._wait_exposing(ctl, "calibrating")
+            self.assertTrue(ctl.busy)
+            self.assertFalse(ctl.moving)
+            await ctl.stop()
+        asyncio.run(scenario())
+
+    def test_app_sync_during_focus_calibrates_and_says_so(self):
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=0.05))
+            ctl.focus(0.5)
+            await self._wait_exposing(ctl, "focusing")
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            await ctl.app_sync(*star)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "calibrated", ctl.detail)
+            self.assertTrue(any("Focus loop stopped" in e["msg"] for e in ctl.events))
+        asyncio.run(scenario())
+
+    def test_recalibration_keeps_previous_and_reports_shift(self):
+        async def scenario():
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            ctl.calibrate(star, "first")
+            await self.finish(ctl)
+            self.assertNotIn("previous", ctl.detail)
+            ctl.calibrate(star, "second")
+            await self.finish(ctl)
+            self.assertIn("moved 0.0' from the previous calibration", ctl.detail)
+            prev = Path(self.tmp.name) / "calibration.prev.json"
+            self.assertIn('"reference": "first"', prev.read_text())
+        asyncio.run(scenario())
 
 if __name__ == "__main__":
     unittest.main()

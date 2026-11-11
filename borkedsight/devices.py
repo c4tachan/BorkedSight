@@ -190,6 +190,10 @@ class Mount:
         if self._prop("TELESCOPE_ABORT_MOTION"):
             await self.client.send_switch(self.device, "TELESCOPE_ABORT_MOTION", "ABORT")
 
+    async def set_tracking(self, on: bool) -> None:
+        if self._prop("TELESCOPE_TRACK_STATE"):
+            await self.client.send_switch(self.device, "TELESCOPE_TRACK_STATE", "TRACK_ON" if on else "TRACK_OFF")
+
     async def move(self, direction: str, start: bool) -> None:
         """direction in n/s/e/w; start=False stops motion on that axis."""
         prop, elem = {"n": ("TELESCOPE_MOTION_NS", "MOTION_NORTH"),
