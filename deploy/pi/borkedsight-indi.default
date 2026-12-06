@@ -1,0 +1,4 @@
+# INDI drivers started by indiserver.service (space-separated).
+# Mount, guide camera and GPS. Change these to match the telescope, then:
+#   sudo systemctl restart indiserver borkedsight
+DRIVERS="indi_eqmod_telescope indi_svbony_ccd indi_gpsd"

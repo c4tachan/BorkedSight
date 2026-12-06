@@ -12,6 +12,7 @@ from datetime import datetime
 
 from .coords import (alt_az, format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
                      parse_sexagesimal)
+from .standalone import lx200_local_to_utc
 
 log = logging.getLogger(__name__)
 
@@ -21,12 +22,18 @@ ACK = 0x06
 class Lx200Session:
     """Protocol state for one client connection. Pure: bytes in -> bytes out (+ side effects)."""
 
-    def __init__(self, controller, epoch: str = "jnow"):
+    def __init__(self, controller, epoch: str = "jnow", standalone=None):
         self.ctl = controller
         self.epoch = epoch.lower()
+        self.standalone = standalone   # receives the app's site and time (standalone.Standalone)
         self.high_precision = True
         self.pending_ra: float | None = None
         self.pending_dec: float | None = None
+        self.app_lat: float | None = None
+        self.app_lon_east: float | None = None
+        self.app_utc_offset = 0.0         # :SG - hours added to local time to get UTC
+        self.app_local_s: float | None = None
+        self.app_date: str | None = None
         self._buf = bytearray()
         self._in_cmd = False
         self.actions: list = []   # coroutines produced by commands, awaited by the server
@@ -38,7 +45,7 @@ class Lx200Session:
         for byte in data:
             if not self._in_cmd:
                 if byte == ACK:
-                    out += b"P"            # German equatorial ("polar") mount
+                    out += b"A" if self.ctl.mount.is_altaz() else b"P"   # alt-az / polar (equatorial)
                 elif byte == ord(":"):
                     self._in_cmd = True
                     self._buf.clear()
@@ -161,21 +168,62 @@ class Lx200Session:
             d, m = divmod(round(west * 60), 60)
             return f"{d:03d}*{m:02d}#"
         if cmd == "GW":
-            return "GT1#"
+            # Mount type, tracking (T/N), alignment stars. Not aligned if it has no position yet.
+            kind = "A" if self.ctl.mount.is_altaz() else "G"
+            return kind + ("N0#" if self.ctl.mount.position_unset() else "T1#")
         if cmd == "Gm":
             side = self.ctl.mount.pier_side()
             return {"east": "E#", "west": "W#"}.get(side, "N#")
-        if c2 == "SC":
-            return "1Updating Planetary Data#                              #"
-        if c2 in ("St", "Sg", "SG", "SL", "Sw", "Sz", "Sa", "SM", "SN", "SO", "SP"):
+        if c2 in ("St", "Sg", "SG", "SL", "SC"):
+            ok = self._site_time(c2, arg)
+            if c2 == "SC":
+                return "1Updating Planetary Data#                              #" if ok else "0"
+            return "1" if ok else "0"
+        if c2 in ("Sw", "Sz", "Sa", "SM", "SN", "SO", "SP"):
             return "1"
         log.debug("LX200 unhandled command :%s#", cmd)
         return ""
 
+    def _site_time(self, c2: str, arg: str) -> bool:
+        """Site/time commands apps send on connecting. Passed on only in standalone mode."""
+        try:
+            if c2 == "St":
+                lat = parse_sexagesimal(arg)
+                if not -90 <= lat <= 90:
+                    return False
+                self.app_lat = lat
+            elif c2 == "Sg":
+                west = parse_sexagesimal(arg)            # LX200 longitudes are positive west
+                if not -360 <= west <= 360:
+                    return False
+                self.app_lon_east = (-west + 180.0) % 360.0 - 180.0
+            elif c2 == "SG":
+                self.app_utc_offset = parse_sexagesimal(arg)   # "+05.0", "-05:30"
+                if not -14 <= self.app_utc_offset <= 14:
+                    return False
+            elif c2 == "SL":
+                self.app_local_s = parse_sexagesimal(arg) * 3600.0
+                if not 0 <= self.app_local_s < 86400:
+                    return False
+            else:  # SC
+                lx200_local_to_utc(arg, 0, 0)            # validate MM/DD/YY
+                self.app_date = arg
+        except ValueError:
+            return False
+        if self.standalone is None:
+            return True
+        if c2 in ("St", "Sg") and self.app_lat is not None and self.app_lon_east is not None:
+            self.actions.append(self.standalone.app_site(self.app_lat, self.app_lon_east))
+        if c2 in ("SL", "SC") and self.app_date and self.app_local_s is not None:
+            utc, offset_h = lx200_local_to_utc(self.app_date, self.app_local_s, self.app_utc_offset)
+            self.actions.append(self.standalone.app_time(utc, offset_h))
+        return True
+
 
 class Lx200Server:
-    def __init__(self, controller, host: str, port: int, epoch: str = "jnow"):
+    def __init__(self, controller, host: str, port: int, epoch: str = "jnow", standalone=None):
         self.ctl, self.host, self.port, self.epoch = controller, host, port, epoch
+        self.standalone = standalone
         self._server: asyncio.base_events.Server | None = None
 
     async def start(self) -> None:
@@ -185,7 +233,7 @@ class Lx200Server:
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         log.info("LX200 client connected: %s", peer)
-        session = Lx200Session(self.ctl, self.epoch)
+        session = Lx200Session(self.ctl, self.epoch, self.standalone)
         try:
             while True:
                 data = await reader.read(1024)

@@ -1,0 +1,11 @@
+[Unit]
+Description=BorkedSight hotspot when no known Wi-Fi is in range
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/borkedsight-wifi
+
+[Install]
+WantedBy=multi-user.target

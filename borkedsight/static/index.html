@@ -23,6 +23,8 @@
            padding: 12px 8px; font: inherit; font-weight: 600; cursor: pointer; }
   button:active { background: var(--line); }
   button.danger { border-color: var(--hi); color: var(--hi); grid-column: 1 / -1; }
+  button.wide { grid-column: 1 / -1; }
+  button[hidden] { display: none; }
   button.quiet { border-color: var(--dim); color: var(--dim); font-weight: 400; }
   input { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px;
           padding: 10px; font: inherit; }
@@ -35,6 +37,21 @@
   .focusrow label { color: var(--dim); }
   .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
   #frame { font-variant-numeric: tabular-nums; margin-top: 6px; }
+  /* Joystick: touch anywhere on the pad; that spot is the centre, drag to move. */
+  #pad { position: relative; width: min(100%, 300px); aspect-ratio: 1; margin: 0 auto; border-radius: 50%;
+         border: 1px solid var(--dim); background: radial-gradient(circle, var(--line) 0 3%, transparent 3.5%);
+         touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #pad.active { border-color: var(--fg); }
+  #knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+          border-radius: 50%; border: 2px solid var(--fg); background: var(--line); pointer-events: none; }
+  #pad .lbl { position: absolute; color: var(--dim); font-weight: 600; pointer-events: none; }
+  #lblU { top: 6px; left: 50%; transform: translateX(-50%); } #lblD { bottom: 6px; left: 50%; transform: translateX(-50%); }
+  #lblL { left: 10px; top: 50%; transform: translateY(-50%); } #lblR { right: 10px; top: 50%; transform: translateY(-50%); }
+  #jogstate { text-align: center; min-height: 1.4em; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  select { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px;
+           padding: 10px; font: inherit; }
+  .checks { display: flex; gap: 16px; color: var(--dim); margin-top: 4px; }
+  .checks input { width: auto; }
 </style>
 </head>
 <body>
@@ -59,10 +76,31 @@
   <section>
     <h2>Actions</h2>
     <div class="buttons">
+      <button id="unpark" class="wide" hidden onclick="act('unpark')">Unpark mount</button>
       <button onclick="act('center')">Center target</button>
       <button onclick="act('solve')">Solve here</button>
       <button class="danger" onclick="act('abort')">Abort / stop mount</button>
     </div>
+  </section>
+
+  <section>
+    <h2>Move</h2>
+    <div id="pad">
+      <span class="lbl" id="lblU">N</span><span class="lbl" id="lblD">S</span>
+      <span class="lbl" id="lblL">E</span><span class="lbl" id="lblR">W</span>
+      <div id="knob"></div>
+    </div>
+    <div id="jogstate" class="detail"></div>
+    <div class="row focusrow">
+      <label for="top">Top speed</label>
+      <select id="top"></select>
+    </div>
+    <div class="checks">
+      <label><input type="checkbox" id="flipns"> Flip N/S</label>
+      <label><input type="checkbox" id="flipew"> Flip E/W</label>
+    </div>
+    <p class="hint">Put your thumb anywhere on the pad and drag: further = faster. Let go to stop.
+      Flip the directions to match what you see in the eyepiece.</p>
   </section>
 
   <section>
@@ -139,7 +177,10 @@ async function refresh() {
   focusing = s.state === 'focusing' && s.busy;
   $('detail').textContent = s.detail || '';
   $('target').textContent = s.target ? `${pos(s.target)}${s.target.label ? '  (' + s.target.label + ')' : ''}` : '–';
-  $('pointing').textContent = pos(s.pointing);
+  $('pointing').innerHTML = s.position_unset
+    ? '<span class="err">mount reports no position (0, 0): align it, or press Solve here'
+      + (s.sync_when_lost ? ' to sync it' : '') + '</span>'
+    : pos(s.pointing);
   $('pier').textContent = s.pier_side || 'unknown';
   const off = Object.entries(s.offsets_arcmin || {}).map(([k, v]) => `${k}: RA ${v[0]}′ Dec ${v[1]}′`).join(', ');
   $('offset').textContent = off || 'none (mode: ' + s.mode + ')';
@@ -156,8 +197,10 @@ async function refresh() {
     : '–';
   const i = s.indi || {};
   $('devices').innerHTML = i.connected
-    ? `mount: ${i.mount || '?'}<br>camera: ${i.camera || '?'}`
+    ? `mount: ${i.mount || '?'}${s.parked ? ' <span class="err">(parked)</span>' : ''}<br>camera: ${i.camera || '?'}`
     : '<span class="err">INDI server not connected</span>';
+  $('unpark').hidden = s.parked !== true;
+  fillRates(s.slew_rates || []);
   $('log').textContent = (s.events || []).slice().reverse()
     .map(e => new Date(e.t * 1000).toLocaleTimeString() + '  ' + e.msg).join('\n');
   const F = s.frame;
@@ -177,6 +220,90 @@ async function refresh() {
     img.src = '/preview.jpg?t=' + F.time;
   }
 }
+// ---------------------------------------------------------------- joystick
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('bs.' + k); return v === null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('bs.' + k, v); } catch (e) {} },
+};
+let rateList = '';
+function fillRates(rates) {
+  if (rates.join() === rateList) return;
+  rateList = rates.join();
+  const sel = $('top'), want = store.get('top', '');
+  sel.innerHTML = rates.map(r => `<option>${r}</option>`).join('');
+  sel.value = rates.includes(want) ? want : rates[rates.length - 1] || '';
+}
+$('top').onchange = () => store.set('top', $('top').value);
+for (const id of ['flipns', 'flipew']) {
+  $(id).checked = store.get(id, '0') === '1';
+  $(id).onchange = () => { store.set(id, $(id).checked ? '1' : '0'); labelPad(); };
+}
+function labelPad() {
+  const ns = $('flipns').checked, ew = $('flipew').checked;
+  $('lblU').textContent = ns ? 'S' : 'N'; $('lblD').textContent = ns ? 'N' : 'S';
+  $('lblL').textContent = ew ? 'W' : 'E'; $('lblR').textContent = ew ? 'E' : 'W';
+}
+labelPad();
+
+// One request in flight at a time, always carrying the latest stick position, so a
+// late "move" can never arrive after the "stop".
+let jog = null, jogWant = null, jogBusy = false;
+async function jogPump() {
+  jogBusy = true;
+  while (jogWant) {
+    const body = jogWant; jogWant = null;
+    try {
+      const j = await (await fetch('/api/joystick', { method: 'POST', body: JSON.stringify(body) })).json();
+      $('jogstate').innerHTML = !j.ok ? `<span class="err">${j.error}</span>`
+        : j.moving ? `${j.moving.toUpperCase()} at ${j.rate || '?'}` : '';
+    } catch (e) { $('jogstate').innerHTML = '<span class="err">no connection – mount stops by itself</span>'; }
+  }
+  jogBusy = false;
+}
+function jogPush(x, y) {
+  jogWant = { x, y, top: $('top').value };
+  if (!jogBusy) jogPump();
+}
+function jogSky() {   // screen (right, down) -> sky (east, north); default is chart-like: N up, E left
+  return [jog.x * ($('flipew').checked ? 1 : -1), -jog.y * ($('flipns').checked ? -1 : 1)];
+}
+const pad = $('pad'), knob = $('knob');
+const reach = () => pad.clientWidth * 0.4;   // thumb travel for full speed
+pad.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (jog) return;
+  pad.setPointerCapture(e.pointerId);
+  pad.classList.add('active');
+  jog = { id: e.pointerId, ox: e.clientX, oy: e.clientY, x: 0, y: 0, last: 0, timer: null, pending: null };
+  jog.timer = setInterval(() => jog && jogPush(...jogSky()), 250);   // heartbeat while held
+});
+pad.addEventListener('pointermove', e => {
+  if (!jog || e.pointerId !== jog.id) return;
+  const R = reach();
+  let dx = (e.clientX - jog.ox) / R, dy = (e.clientY - jog.oy) / R;
+  const m = Math.hypot(dx, dy);
+  if (m > 1) { dx /= m; dy /= m; }
+  jog.x = dx; jog.y = dy;
+  knob.style.transform = `translate(${dx * R}px, ${dy * R}px)`;
+  const wait = 100 - (performance.now() - jog.last);   // at most ~10 updates/s
+  if (!jog.pending) jog.pending = setTimeout(() => {
+    if (!jog) return;
+    jog.pending = null; jog.last = performance.now(); jogPush(...jogSky());
+  }, Math.max(0, wait));
+});
+function jogEnd(e) {
+  if (!jog || (e && e.pointerId !== undefined && e.pointerId !== jog.id)) return;
+  clearInterval(jog.timer); clearTimeout(jog.pending);
+  jog = null;
+  pad.classList.remove('active');
+  knob.style.transform = '';
+  jogPush(0, 0);
+}
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) pad.addEventListener(t, jogEnd);
+pad.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('visibilitychange', () => { if (document.hidden) jogEnd(); });
+window.addEventListener('blur', () => jogEnd());
+
 // Poll faster while the focus loop runs, so each new frame shows up promptly.
 let focusing = false;
 async function poll() {

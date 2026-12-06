@@ -89,6 +89,12 @@ class WebServer:
         elif action == "calibrate":
             ref = _coords(args) if args.get("ra") else None
             err = self.ctl.calibrate(ref, args.get("label", ""))
+        elif action == "joystick":
+            res = await self.ctl.joystick(float(args.get("x", 0)), float(args.get("y", 0)),
+                                          args.get("top") or None)
+            return _json(res, 200 if res["ok"] else 400)
+        elif action == "unpark":
+            err = await self.ctl.unpark()
         elif action == "abort":
             await self.ctl.abort()
         elif action == "clear-offsets":

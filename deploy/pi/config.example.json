@@ -1,0 +1,20 @@
+{
+  "mount":  { "device": "EQMod Mount" },
+
+  "camera": { "device": "SV905", "exposure_s": 2.0 },
+
+  "optics": { "focal_length_mm": 128, "pixel_size_um": 3.75 },
+
+  "solver": { "type": "astap", "database_dir": "/opt/astap/d05" },
+
+  "display": { "type": "pioled", "brightness": 40 },
+
+  "standalone": {
+    "connect_mount": true,
+    "unpark": true,
+    "gps_device": "GPSD",
+    "app_site_time": true,
+    "system_time": true,
+    "set_clock_command": ["sudo", "-n", "/usr/local/sbin/borkedsight-settime"]
+  }
+}

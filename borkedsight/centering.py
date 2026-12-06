@@ -21,6 +21,10 @@ In the default "offset" mode we never sync the mount. We remember, per pier side
 the difference between where the mount *thinks* it points and where the solve
 says the main scope *actually* points, and apply it to gotos and to the position
 reported to the star-chart app. That keeps EQMod's alignment model clean.
+
+The exception is a lost mount: one reporting exactly 0,0 (an unaligned Autostar), or so far
+off that only a whole-sky search solves. An offset of tens of degrees would be nonsense for
+gotos, so "solve here" never stores one; with mount.sync_when_lost it syncs the mount instead.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -35,7 +40,7 @@ from pathlib import Path
 
 from .coords import (alt_az, clamp_dec, format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
                      norm_hours, separation_deg, wrap_hours)
-from .solver import SolveError
+from .solver import SolveError, image_fov_deg
 from .wcs import TanWcs, read_fits_header_bytes
 
 log = logging.getLogger(__name__)
@@ -43,6 +48,23 @@ log = logging.getLogger(__name__)
 # How long Stop/Abort/a new command waits for the previous task to clean up (it aborts
 # its own camera exposure on the way out, which can take a second or two).
 CLEANUP_TIMEOUT_S = 10.0
+
+# Web joystick. The page resends its position every 250 ms while a thumb is down; if that
+# stops (Wi-Fi drop, phone locked) the mount is stopped after JOG_TIMEOUT_S.
+JOG_TIMEOUT_S = 1.5
+JOG_DEAD_ZONE = 0.15      # stick deflection (0..1) below which nothing moves
+JOG_AXIS_SHARE = 0.4      # an axis moves if its share of the deflection is at least this (diagonals)
+# EQMod ignores a new slew rate (and a repeated "move") while an axis is moving, so a rate
+# change means stopping and restarting the axis; don't do that more often than this.
+JOG_RATE_MIN_S = 0.4
+
+# Syncing a lost mount: how long it may take to show the new position, how close that must
+# be, and how far the solved image scale may be from the configured optics.
+SYNC_VERIFY_S = 6.0
+SYNC_VERIFY_DEG = 1.0
+SYNC_SCALE_TOLERANCE = 0.1
+
+UNSET_HELP = "the mount reports no position (RA 0, Dec 0): align it, or use Solve here"
 
 
 @dataclass
@@ -75,6 +97,7 @@ class Measurement:
     path: Path
     fits: bytes = b""
     exposure_s: float = 0.0
+    lost: bool = False               # solved without the mount's help; no offset stored
 
 
 class Controller:
@@ -86,6 +109,10 @@ class Controller:
         self.previewer = previewer
         self.state = "idle"
         self.detail = ""
+        self.state_time = time.monotonic()  # when state and detail were last set
+        self.phase = ""                     # step within the state, e.g. "exposing" (status screen)
+        self.step = (0, 0)                  # centering iteration: (current, maximum)
+        self.error_arcsec: float | None = None   # distance from the target at the last centering solve
         self.target: tuple[float, float] | None = None   # JNow
         self.target_label = ""
         self.offsets: dict[str, tuple[float, float]] = {}  # pier side -> (dRA h, dDec deg)
@@ -95,6 +122,12 @@ class Controller:
         self._task: asyncio.Task | None = None
         self._goto_in_flight = False      # a goto sent by us that may not show as Busy yet
         self._last_motion = 0.0           # monotonic time of the last manual move / aborted slew
+        self._jog_dirs: dict[str, str] = {}   # web joystick: axis ("ns"/"we") -> direction moving
+        self._jog_rate: str | None = None     # slew rate the joystick last set
+        self._jog_rate_t = 0.0                # ... and when
+        self._jog_deadline = 0.0
+        self._jog_lock = asyncio.Lock()
+        self._jog_task: asyncio.Task | None = None
         self._calib_path = self.data_dir / "calibration.json"
         self.boresights: dict[str, Boresight] = self._load_boresights()   # pier key -> calibration
 
@@ -114,8 +147,9 @@ class Controller:
         log.log(level, msg)
         self.events.append({"t": time.time(), "msg": msg})
 
-    def _set(self, state: str, detail: str = "") -> None:
-        self.state, self.detail = state, detail
+    def _set(self, state: str, detail: str = "", phase: str = "") -> None:
+        self.state, self.detail, self.phase = state, detail, phase
+        self.state_time = time.monotonic()
         self.event(f"[{state}] {detail}" if detail else f"[{state}]")
 
     def pier_key(self) -> str:
@@ -152,6 +186,16 @@ class Controller:
         return self._task is not None and not self._task.done()
 
     @property
+    def jogging(self) -> bool:
+        """The web joystick is moving the mount."""
+        return bool(self._jog_dirs)
+
+    @property
+    def last_motion(self) -> float:
+        """Monotonic time of the last manual move (or of a goto stopped by one)."""
+        return self._last_motion
+
+    @property
     def moving(self) -> bool:
         """A goto or centering is under way: what the app's "slewing?" query (:D#) reports.
         Calibrating, solving and focusing don't move the mount, so they don't count."""
@@ -169,6 +213,10 @@ class Controller:
             "pointing": _fmt(rep) if rep else None,
             "mount_raw": _fmt(mpos) if mpos and mpos[0] is not None else None,
             "pier_side": self.mount.pier_side(),
+            "position_unset": self.mount.position_unset(),
+            "sync_when_lost": bool(self.cfg["mount"].get("sync_when_lost")),
+            "parked": self.mount.parked(),
+            "slew_rates": [n for n in self.mount.slew_rates() if "CUSTOM" not in n.upper()],
             "offsets_arcmin": {k: [round(v[0] * 15 * 60, 2), round(v[1] * 60, 2)]
                                for k, v in self.offsets.items()},
             "boresight": self._boresight_status(),
@@ -200,6 +248,8 @@ class Controller:
         if err:
             self.event(f"Goto refused: {err}", logging.WARNING)
             return err
+        if self.mount.position_unset():
+            self.event(f"Goto may miss: {UNSET_HELP}", logging.WARNING)
         self.target = (norm_hours(ra), clamp_dec(dec))
         self.target_label = label
         if center is None:
@@ -257,6 +307,84 @@ class Controller:
         self._last_motion = time.monotonic()
         await self.mount.move(direction, start)
 
+    async def joystick(self, x: float, y: float, top: str | None = None) -> dict:
+        """The web page's analog stick: x east(+)/west(-), y north(+)/south(-), each -1..1.
+
+        Deflection picks the slew rate from the driver's list (slowest near the centre, up to
+        `top`); direction picks which axes move, so diagonals move both. (0, 0) stops. Call it
+        repeatedly while the thumb is down: if calls stop for JOG_TIMEOUT_S, the mount stops.
+        Returns {"ok", "error", "moving", "rate"}.
+        """
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError("joystick x/y must be numbers")
+        x, y = max(-1.0, min(1.0, x)), max(-1.0, min(1.0, y))
+        r = min(1.0, math.hypot(x, y))
+        want: dict[str, str] = {}
+        if r >= JOG_DEAD_ZONE:
+            if abs(y) >= JOG_AXIS_SHARE * r:
+                want["ns"] = "n" if y > 0 else "s"
+            if abs(x) >= JOG_AXIS_SHARE * r:
+                want["we"] = "e" if x > 0 else "w"
+        async with self._jog_lock:
+            if want and (self.mount.position() is None or self.mount.position()[0] is None):
+                want = {}
+                err = "Mount not connected"
+            else:
+                err = None
+            rate = None
+            rates = [n for n in self.mount.slew_rates() if "CUSTOM" not in n.upper()]
+            if want and rates:
+                hi = rates.index(top) if top in rates else len(rates) - 1
+                band = (r - JOG_DEAD_ZONE) / (1.0 - JOG_DEAD_ZONE)
+                rate = rates[min(hi, int(band * (hi + 1)))]
+            if want and not self._jog_dirs:
+                await self._take_over("joystick")
+            now = time.monotonic()
+            rate_changed = rate is not None and rate != self._jog_rate
+            if rate_changed and self._jog_dirs and now - self._jog_rate_t < JOG_RATE_MIN_S:
+                rate, rate_changed = self._jog_rate, False   # later: the heartbeat brings it back
+            if rate_changed:
+                await self.mount.set_slew_rate_name(rate)
+                self._jog_rate, self._jog_rate_t = rate, now
+            for axis in ("ns", "we"):
+                old, new = self._jog_dirs.get(axis), want.get(axis)
+                if new and new == old and rate_changed:
+                    await self.mount.move(old, False)      # restart to pick up the new rate
+                    await self.mount.move(new, True)
+                elif new and new != old:
+                    await self.mount.move(new, True)
+                elif old and not new:
+                    await self.mount.move(old, False)
+            if self._jog_dirs or want:
+                self._last_motion = time.monotonic()
+            self._jog_dirs = want
+            if not want:
+                self._jog_rate = None      # re-send next time, in case something else changed it
+            self._jog_deadline = time.monotonic() + JOG_TIMEOUT_S
+            if want and (self._jog_task is None or self._jog_task.done()):
+                self._jog_task = asyncio.create_task(self._jog_watchdog())
+        return {"ok": err is None, "error": err, "rate": rate,
+                "moving": "".join(want.get(a, "") for a in ("ns", "we"))}
+
+    async def _jog_watchdog(self) -> None:
+        while self._jog_dirs:
+            await asyncio.sleep(0.1)
+            if self._jog_dirs and time.monotonic() > self._jog_deadline:
+                self.event("Joystick: lost contact with the web page; stopping the mount", logging.WARNING)
+                await self.jog_stop()
+
+    async def jog_stop(self) -> None:
+        async with self._jog_lock:
+            dirs, self._jog_dirs, self._jog_rate = self._jog_dirs, {}, None
+            try:
+                for d in dirs.values():
+                    await self.mount.move(d, False)
+            except Exception as e:
+                log.warning("Joystick stop failed (%s); aborting", e)
+                await self.mount.abort()
+            if dirs:
+                self._last_motion = time.monotonic()
+
     async def app_sync(self, ra: float, dec: float) -> None:
         """The app's Sync (LX200 :CM#): the user has (ra, dec) JNow centered in the main scope.
 
@@ -278,6 +406,10 @@ class Controller:
         pos = self.mount.position()
         if pos is None or pos[0] is None:
             return
+        if self.mount.position_unset():
+            if announce:
+                self.event(f"Sync ignored: {UNSET_HELP}", logging.WARNING)
+            return
         self.offsets[self.pier_key()] = (wrap_hours(ra - pos[0]), dec - pos[1])
         if announce:
             self.event(f"Manual sync to {format_ra(ra)} {format_dec(dec)}")
@@ -291,7 +423,24 @@ class Controller:
         self._calib_path.unlink(missing_ok=True)
         self.event("Boresight calibrations cleared, both pier sides (using image center)")
 
+    async def unpark(self) -> str | None:
+        """Unpark the mount (normally Ekos's job). Returns an error string, or None."""
+        parked = self.mount.parked()
+        if parked is None:
+            return "Mount not connected (or its driver can't park)"
+        if not parked:
+            self.event("Mount is already unparked")
+            return None
+        try:
+            await self.mount.unpark()
+        except Exception as e:         # DeviceError, or the INDI connection dropping
+            self.event(f"Unpark failed: {e}", logging.WARNING)
+            return str(e)
+        self.event("Mount unparked")
+        return None
+
     async def abort(self) -> None:
+        self._jog_dirs, self._jog_rate = {}, None    # the mount abort below stops it too
         task = self._task
         _cancel(task)
         try:
@@ -339,7 +488,7 @@ class Controller:
         # Settle only if the mount moved recently (arrow nudges just before Sync).
         wait = float(self.cfg["mount"].get("settle_s", 2.0)) - (time.monotonic() - self._last_motion)
         if wait > 0:
-            self._set("calibrating", "letting the mount settle after moving")
+            self._set("calibrating", "letting the mount settle after moving", "settling")
             await asyncio.sleep(wait)
         try:
             await self._calibrate(ref, "synced star")
@@ -383,12 +532,17 @@ class Controller:
     async def _center_loop(self, target: tuple[float, float]) -> None:
         max_iter = int(self.cfg["centering"].get("max_iterations", 5))
         settle = float(self.cfg["mount"].get("settle_s", 2.0))
-        err = None
+        err = self.error_arcsec = None
+        self.step = (1, max_iter)
+        if self.state != "slewing":       # "center" without a goto: don't keep showing the old state
+            self._set("centering", "letting the mount settle")
         for i in range(1, max_iter + 1):
+            self.phase = "settling"
             await asyncio.sleep(settle)
-            self._set("centering", f"iteration {i}/{max_iter}: exposing")
+            self.step = (i, max_iter)
+            self._set("centering", f"iteration {i}/{max_iter}: exposing", "exposing")
             m = await self._measure()
-            err = separation_deg(*m.actual, *target) * 3600.0
+            err = self.error_arcsec = separation_deg(*m.actual, *target) * 3600.0
             self._record(m, target, err, i)
             if err <= self.tolerance_arcsec:
                 self._set("centered", f"error {err:.0f}\" after {i} solve(s)")
@@ -402,17 +556,65 @@ class Controller:
             else:
                 dra, ddec = self.current_offset()
                 cmd = (norm_hours(target[0] - dra), clamp_dec(target[1] - ddec))
-            self._set("centering", f"iteration {i}: off by {err:.0f}\", correcting")
+            self._set("centering", f"iteration {i}: off by {err:.0f}\", correcting", "correcting")
             await self._mount_goto(*cmd)
         self._set("failed", f"still {err:.0f}\" off after {max_iter} iterations "
                             f"(tolerance {self.tolerance_arcsec:.0f}\")")
 
     async def _solve_here(self) -> None:
         self._set("solving", "where am I?")
-        m = await self._measure()
+        m = await self._measure(allow_lost=True)
         err = separation_deg(*m.actual, *self.target) * 3600.0 if self.target else None
         self._record(m, self.target, err, 0)
-        self._set("idle", f"solved: {format_ra(m.actual[0])} {format_dec(m.actual[1])}")
+        where = f"solved: {format_ra(m.actual[0])} {format_dec(m.actual[1])}"
+        if not m.lost:
+            self._set("idle", where)
+            return
+        if not self.cfg["mount"].get("sync_when_lost"):
+            self._set("idle", f"{where}; the mount is lost, so align it or sync it there")
+            return
+        why_not = self._sync_blocker(m)
+        if why_not:
+            self._set("idle", f"{where}; mount not synced: {why_not}")
+            return
+        self._set("solving", f"{where}; syncing the mount", "syncing the mount")
+        self._set("idle", f"{where}; {await self._sync_lost_mount(m)}")
+
+    def _sync_blocker(self, m: Measurement) -> str | None:
+        """Why a lost mount shouldn't be synced to this solve, or None if it's believable."""
+        if not self.mount.is_connected():
+            return "it isn't connected"
+        if self.mount.is_slewing():
+            return "it is moving"
+        header, _ = read_fits_header_bytes(m.fits)
+        fov = image_fov_deg(header, self.cfg["optics"])
+        if fov:
+            ratio = m.wcs.pixel_scale_arcsec * m.height / 3600.0 / fov
+            if abs(ratio - 1) > SYNC_SCALE_TOLERANCE:
+                return f"the image scale is {abs(ratio - 1) * 100:.0f}% off the configured optics"
+        site = self.mount.site()
+        if site is None:
+            return "its site is unknown"
+        alt, _ = alt_az(*m.actual, *site)
+        if alt < 0:
+            return f"that's {-alt:.0f} deg below the horizon; check the time and site"
+        return None
+
+    async def _sync_lost_mount(self, m: Measurement) -> str:
+        """Sync, then check the mount really took it: a handset may ignore one until aligned."""
+        self.offsets.pop(self.pier_key(), None)
+        try:
+            await self.mount.sync(*m.actual)
+        except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+            return f"mount sync failed ({e}); align it on the handset"
+        deadline = time.monotonic() + SYNC_VERIFY_S
+        while True:
+            pos = self.mount.position()
+            if pos and pos[0] is not None and separation_deg(*pos, *m.actual) <= SYNC_VERIFY_DEG:
+                return "mount synced (rough alignment)"
+            if time.monotonic() >= deadline:
+                return "the mount ignored the sync; align it on the handset"
+            await asyncio.sleep(0.2)
 
     async def _focus_loop(self, exposure: float) -> None:
         max_s = float(self.cfg["focus"].get("max_minutes", 15)) * 60
@@ -504,23 +706,39 @@ class Controller:
         self._record(m, ref, 0.0, 0)
         await self._show_frame(m.fits, m.exposure_s, m.wcs, ref, boresight_px=(x, y), keep_stats=True)
 
-    async def _measure(self) -> Measurement:
+    async def _measure(self, allow_lost: bool = False) -> Measurement:
+        """Expose and solve. allow_lost: search the whole sky if the mount's position is unset
+        or no help, returning a Measurement marked lost (and storing no pointing offset)."""
         mount_pos = self.mount.position()
         if mount_pos is None or mount_pos[0] is None:
             raise RuntimeError("mount position unknown (is the mount connected?)")
+        unset = self.mount.position_unset()
+        if unset and not allow_lost:
+            raise RuntimeError(UNSET_HELP)
         exposure = float(self.cfg["camera"].get("exposure_s", 2.0))
         attempts = [exposure, exposure * float(self.cfg["centering"].get("retry_exposure_factor", 2.5))]
         last_err: Exception | None = None
         for n, exp in enumerate(attempts):
+            self.phase = "exposing"
             fits = await self.camera.expose(exp)
             path = self.data_dir / "last.fits"
             path.write_bytes(fits)
             header, _ = read_fits_header_bytes(fits)
             width, height = int(header["NAXIS1"]), int(header["NAXIS2"])
-            hint = jnow_to_j2000(*self._believed(mount_pos))
-            self._set(self.state, f"solving ({width}x{height}, {exp:g} s)")
+            hint = None if unset else jnow_to_j2000(*self._believed(mount_pos))
+            lost = unset
+            self._set(self.state, f"solving ({width}x{height}, {exp:g} s{', whole sky' if unset else ''})",
+                      "solving whole sky" if unset else "solving")
             try:
-                res = await self.solver.solve(path, hint)
+                try:
+                    res = await self.solver.solve(path, hint)
+                except SolveError:
+                    if unset or not allow_lost or n + 1 < len(attempts):
+                        raise
+                    self._set(self.state, "not near the mount's position; searching the whole sky",
+                              "solving whole sky")
+                    res = await self.solver.solve(path, None)
+                    lost = True
             except SolveError as e:
                 last_err = e
                 stats = await self._show_frame(fits, exp)
@@ -533,8 +751,10 @@ class Controller:
             bx, by = self._boresight_px(width, height)
             actual = j2000_to_jnow(*res.wcs.pix_to_world(bx, by))
             # Offset = truth - mount belief; this is what corrects future gotos/reports.
-            self.offsets[self.pier_key()] = (wrap_hours(actual[0] - mount_pos[0]), actual[1] - mount_pos[1])
-            m = Measurement(actual, mount_pos, res.wcs, width, height, (bx, by), res.elapsed_s, path, fits, exp)
+            if not lost:
+                self.offsets[self.pier_key()] = (wrap_hours(actual[0] - mount_pos[0]), actual[1] - mount_pos[1])
+            m = Measurement(actual, mount_pos, res.wcs, width, height, (bx, by), res.elapsed_s, path, fits, exp,
+                            lost)
             await self._show_frame(fits, exp, res.wcs, self.target, boresight_px=(bx, by))
             return m
         raise SolveError(str(last_err))

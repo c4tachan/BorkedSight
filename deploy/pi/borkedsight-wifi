@@ -1,0 +1,17 @@
+#!/bin/sh
+# At boot: join a known Wi-Fi network if one is in range (home, for updates and SSH),
+# otherwise start the BorkedSight hotspot so a phone can connect in the field.
+WAIT_S=${WAIT_S:-60}
+HOTSPOT=BorkedSight-Hotspot
+
+i=0
+while [ "$i" -lt "$WAIT_S" ]; do
+    state=$(nmcli -t -g GENERAL.STATE device show wlan0 2>/dev/null)
+    case "$state" in
+        100*) echo "wlan0 connected to $(nmcli -t -g GENERAL.CONNECTION device show wlan0); no hotspot"; exit 0 ;;
+    esac
+    sleep 1
+    i=$((i + 1))
+done
+echo "No known Wi-Fi after ${WAIT_S}s; starting $HOTSPOT"
+exec nmcli connection up "$HOTSPOT"

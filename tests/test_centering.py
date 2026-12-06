@@ -4,12 +4,13 @@ import asyncio
 import math
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from borkedsight.centering import Controller
 from borkedsight.config import load_config
-from borkedsight.coords import clamp_dec, jnow_to_j2000, norm_hours, separation_deg
-from borkedsight.solver import SolveResult
+from borkedsight.coords import clamp_dec, jnow_to_j2000, lst_hours, norm_hours, separation_deg
+from borkedsight.solver import SolveError, SolveResult
 from borkedsight.wcs import TanWcs
 
 WIDTH, HEIGHT = 1280, 960
@@ -38,6 +39,12 @@ class SimMount:
         self.slewing = False
         self.goto_delay = 0.0
         self.device = "Sim Mount"
+        self.park = False           # None: not connected / no park control
+        self.unparks = 0
+        self.rates = []             # slew rates set by name
+        self.connected = True
+        self.observer = None        # (lat, east long)
+        self.ignores_sync = False
 
     def truth(self):
         return norm_hours(self.belief[0] + self.error[0]), clamp_dec(self.belief[1] + self.error[1])
@@ -52,7 +59,13 @@ class SimMount:
         return self.pier
 
     def site(self):
-        return None
+        return self.observer
+
+    def is_connected(self):
+        return self.connected
+
+    def position_unset(self):
+        return self.connected and self.belief == (0.0, 0.0)
 
     def is_slewing(self):
         return self.slewing
@@ -70,12 +83,27 @@ class SimMount:
 
     async def sync(self, ra, dec):
         self.syncs += 1
+        if self.ignores_sync:
+            return
         truth = self.truth()
         self.belief = (ra, dec)
         self.error = (truth[0] - ra, truth[1] - dec)
 
     async def abort(self):
         self.aborts += 1
+
+    def parked(self):
+        return self.park
+
+    async def unpark(self):
+        self.unparks += 1
+        self.park = False
+
+    def slew_rates(self):
+        return ["1x", "2x", "3x", "4x", "SLEW_MAX", "SLEWCUSTOM"]
+
+    async def set_slew_rate_name(self, name):
+        self.rates.append(name)
 
 
 class SimCamera:
@@ -153,6 +181,94 @@ class CenteringTests(unittest.TestCase):
     async def finish(self, ctl):
         await ctl._task
 
+    def test_unpark(self):
+        async def scenario():
+            ctl = self.make_controller()
+            self.mount.park = True
+            self.assertTrue(ctl.status()["parked"])
+            self.assertIsNone(await ctl.unpark())
+            self.assertEqual(self.mount.unparks, 1)
+            self.assertFalse(ctl.status()["parked"])
+            self.assertIsNone(await ctl.unpark())         # already unparked: nothing sent
+            self.assertEqual(self.mount.unparks, 1)
+            self.mount.park = None
+            self.assertIn("not connected", await ctl.unpark())
+        asyncio.run(scenario())
+
+    def test_joystick(self):
+        async def scenario():
+            ctl = self.make_controller()
+            mock.patch("borkedsight.centering.JOG_RATE_MIN_S", 0).start()
+            self.addCleanup(mock.patch.stopall)
+            self.assertEqual(ctl.status()["slew_rates"], ["1x", "2x", "3x", "4x", "SLEW_MAX"])
+            # Small push north: slowest rate, north only.
+            res = await ctl.joystick(0.0, 0.2)
+            self.assertEqual((res["moving"], res["rate"]), ("n", "1x"))
+            self.assertEqual(self.mount.moves, [("n", True)])
+            # Same again (heartbeat): nothing re-sent.
+            await ctl.joystick(0.0, 0.2)
+            self.assertEqual(self.mount.moves, [("n", True)])
+            # Full deflection north-west: top rate (custom excluded), both axes; N is stopped and
+            # restarted, as EQMod ignores rate changes (and repeated moves) while moving.
+            res = await ctl.joystick(-0.7, 0.7)
+            self.assertEqual((res["moving"], res["rate"]), ("nw", "SLEW_MAX"))
+            self.assertEqual(self.mount.moves[1:], [("n", False), ("n", True), ("w", True)])
+            # Capped top speed.
+            res = await ctl.joystick(-0.7, 0.7, top="2x")
+            self.assertEqual(res["rate"], "2x")
+            # Swing to due south: N/S axis reverses, W/E stops.
+            self.mount.moves.clear()
+            res = await ctl.joystick(0.0, -1.0, top="2x")
+            self.assertEqual(res["moving"], "s")
+            self.assertEqual(self.mount.moves, [("s", True), ("w", False)])
+            # Let go.
+            self.mount.moves.clear()
+            res = await ctl.joystick(0, 0)
+            self.assertEqual((res["moving"], res["ok"]), ("", True))
+            self.assertEqual(self.mount.moves, [("s", False)])
+            self.assertEqual(self.mount.rates, ["1x", "SLEW_MAX", "2x"])
+            with self.assertRaises(ValueError):
+                await ctl.joystick(float("nan"), 0)
+        asyncio.run(scenario())
+
+    def test_joystick_rate_changes_are_spaced_out(self):
+        async def scenario():
+            ctl = self.make_controller()
+            with mock.patch("borkedsight.centering.JOG_RATE_MIN_S", 0.2):
+                self.assertEqual((await ctl.joystick(0.2, 0))["rate"], "1x")
+                self.assertEqual((await ctl.joystick(1.0, 0))["rate"], "1x")    # too soon: held
+                self.assertEqual(self.mount.moves, [("e", True)])
+                await asyncio.sleep(0.25)
+                self.assertEqual((await ctl.joystick(1.0, 0))["rate"], "SLEW_MAX")  # heartbeat
+                self.assertEqual(self.mount.moves, [("e", True), ("e", False), ("e", True)])
+                await ctl.joystick(0, 0)
+        asyncio.run(scenario())
+
+    def test_joystick_stops_when_the_page_goes_quiet(self):
+        async def scenario():
+            ctl = self.make_controller()
+            with mock.patch("borkedsight.centering.JOG_TIMEOUT_S", 0.2):
+                await ctl.joystick(1.0, 0.0)
+                self.assertEqual(self.mount.moves, [("e", True)])
+                await asyncio.sleep(0.5)
+            self.assertEqual(self.mount.moves, [("e", True), ("e", False)])
+            self.assertIn("lost contact", ctl.events[-1]["msg"])
+            self.assertEqual(ctl._jog_dirs, {})
+        asyncio.run(scenario())
+
+    def test_joystick_takes_over_from_centering(self):
+        async def scenario():
+            ctl = self.make_controller()
+            self.mount.goto_delay = 5
+            self.assertIsNone(ctl.goto(5.0, 20.0))
+            await asyncio.sleep(0.05)
+            await ctl.joystick(0.0, 1.0)
+            await asyncio.sleep(0.05)
+            self.assertFalse(ctl.busy)
+            self.assertIn("stopped: joystick", ctl.detail)
+            await ctl.joystick(0, 0)
+        asyncio.run(scenario())
+
     def test_calibrate_then_center(self):
         async def scenario():
             ctl = self.make_controller()
@@ -211,6 +327,102 @@ class CenteringTests(unittest.TestCase):
             await self.finish(ctl)
             self.assertEqual(ctl.state, "centered", ctl.detail)
             self.assertGreaterEqual(self.mount.syncs, 1)
+        asyncio.run(scenario())
+
+    # ---- lost mount
+
+    def lose_mount(self, belief=(0.0, 0.0)):
+        """The mount believes `belief` but really points straight up at 45 N, 93 W."""
+        self.mount.observer = (45.0, -93.0)
+        up = (lst_hours(-93.0), 45.0)
+        self.mount.belief = belief
+        self.mount.error = (up[0] - belief[0], up[1] - belief[1])
+        self.hints = []
+
+        async def solve(path, hint):      # like ASTAP: a hint only finds what's near it
+            self.hints.append(hint)
+            if hint and separation_deg(*hint, *jnow_to_j2000(*self.mount.truth())) > 30:
+                raise SolveError("No solution found")
+            return await SimSolver.solve(self.solver, path, hint)
+        self.solver.solve = solve
+
+    def solve_lost(self):
+        async def scenario():
+            ctl = self.make_controller()
+            ctl.solve_here()
+            await self.finish(ctl)
+            return ctl
+        with mock.patch("borkedsight.centering.SYNC_VERIFY_S", 0.05):
+            return asyncio.run(scenario())
+
+    def test_unset_mount_is_solved_without_a_hint_and_stores_no_offset(self):
+        self.lose_mount()
+        ctl = self.solve_lost()
+        self.assertEqual(self.hints, [None])
+        self.assertEqual(ctl.offsets, {})
+        self.assertEqual(self.mount.syncs, 0)            # off unless asked for
+        self.assertEqual(ctl.state, "idle")
+        self.assertIn("lost", ctl.detail)
+        self.assertTrue(ctl.status()["position_unset"])
+
+    def test_unset_mount_is_synced_when_enabled(self):
+        self.cfg["mount"]["sync_when_lost"] = True
+        self.lose_mount()
+        ctl = self.solve_lost()
+        self.assertIn("mount synced", ctl.detail)
+        self.assertEqual(self.mount.syncs, 1)
+        self.assertEqual(ctl.offsets, {})
+        self.assertLess(separation_deg(*self.mount.position(), *self.mount.truth()), 1)
+        self.assertEqual(self.mount.gotos, 0)
+
+    def test_far_off_mount_falls_back_to_whole_sky_and_syncs(self):
+        self.cfg["mount"]["sync_when_lost"] = True
+        self.lose_mount(belief=(norm_hours(lst_hours(-93.0) + 8), 10.0))
+        ctl = self.solve_lost()
+        self.assertEqual([h is None for h in self.hints], [False, False, True])
+        self.assertIn("mount synced", ctl.detail)
+        self.assertEqual(ctl.offsets, {})
+
+    def test_mount_that_is_only_a_bit_off_is_never_synced(self):
+        self.cfg["mount"]["sync_when_lost"] = True
+        ctl = self.solve_lost()
+        self.assertEqual(self.mount.syncs, 0)
+        self.assertIn("west", ctl.offsets)
+
+    def test_ignored_sync_is_reported(self):
+        self.cfg["mount"]["sync_when_lost"] = True
+        self.lose_mount()
+        self.mount.ignores_sync = True
+        ctl = self.solve_lost()
+        self.assertIn("ignored the sync", ctl.detail)
+        self.assertEqual(ctl.offsets, {})
+
+    def test_unbelievable_solves_are_not_synced(self):
+        self.cfg["mount"]["sync_when_lost"] = True
+        for why, setup in (("below the horizon", lambda: setattr(self.mount, "observer", (-45.0, 87.0))),
+                           ("image scale", lambda: self.cfg["optics"].update(focal_length_mm=128, pixel_size_um=3.75)),
+                           ("site is unknown", lambda: setattr(self.mount, "observer", None))):
+            with self.subTest(why):
+                self.cfg["optics"].update(focal_length_mm=None, pixel_size_um=None)
+                self.lose_mount()
+                setup()
+                ctl = self.solve_lost()
+                self.assertIn(why, ctl.detail)
+                self.assertEqual(self.mount.syncs, 0)
+
+    def test_unset_mount_cannot_center_or_take_an_offset_sync(self):
+        self.lose_mount()
+
+        async def scenario():
+            ctl = self.make_controller()
+            ctl.target = (1.0, 30.0)
+            ctl.center()
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "failed")
+            self.assertIn("no position", ctl.detail)
+            ctl.sync_to(1.0, 30.0)
+            self.assertEqual(ctl.offsets, {})
+            self.assertEqual(self.hints, [])
         asyncio.run(scenario())
 
     def test_solve_failure_is_reported_not_fatal(self):

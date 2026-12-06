@@ -32,7 +32,7 @@ your StellarMate/Ekos equipment profile:
 
 * `indiserver` running with the mount and guide-camera drivers
 * the mount connected and unparked, with site location and time set (Ekos does this when it
-  connects)
+  connects; if the mount is still parked, the web page shows an **Unpark mount** button)
 * ASTAP with a star database (see below)
 
 BorkedSight connects the guide camera itself and reconnects it if the driver hangs or
@@ -100,6 +100,89 @@ sudo cp deploy/borkedsight.service /etc/systemd/system/
 sudo systemctl enable --now borkedsight
 journalctl -u borkedsight -f
 ```
+
+## Standalone box (Raspberry Pi, no StellarMate)
+
+A Raspberry Pi Zero 2 W (or any Pi) with Raspberry Pi OS Lite (64-bit) can run BorkedSight
+on its own: indiserver and BorkedSight start at boot, and with no Ekos around, BorkedSight
+connects and unparks the mount itself. Location and time come from a GPS and/or the
+star-chart app.
+
+```bash
+# from your PC, after flashing Pi OS Lite with SSH enabled
+git archive --format=tar HEAD | ssh pi-user@<pi>.local "mkdir -p ~/BorkedSight && tar -x -C ~/BorkedSight"
+
+# on the Pi
+cd ~/BorkedSight
+sh deploy/pi/setup-pi.sh            # packages, GPS, services, hotspot (HOTSPOT_PSK=... to set its password)
+sh deploy/pi/install-thirdparty.sh  # current ASTAP, D05 star database, SVBONY camera driver
+nano config.json                    # created from deploy/pi/config.example.json
+sudo reboot
+```
+
+* **Drivers** are listed in `/etc/default/borkedsight-indi` (EQMod, SVBONY and GPSD by
+  default).
+* **Wi-Fi:** at boot the Pi joins a known network if one is in range (home, for SSH and
+  updates). Otherwise, after a minute, it starts the **BorkedSight** hotspot (default
+  password `borkedsight`). The Pi is then `10.42.0.1`: LX200 on port 4030, the web page on
+  `http://10.42.0.1:8095/`.
+* **GPS:** a GPS module on the GPIO serial pins (`/dev/serial0`) or a USB GPS goes through
+  gpsd. The mount follows the INDI GPSD driver for location and time, and chrony sets the
+  system clock from it. Pis have no battery-backed clock.
+* **Without a GPS,** `standalone.app_site_time` passes the location and time the app sends
+  on connecting to the mount, and sets the system clock when it's more than a minute off.
+  `standalone.system_time` sends the Pi's clock and time zone to the mount whenever it's
+  set up, as long as NTP (home Wi-Fi) or the GPS has synchronised it, and
+  `standalone.site` gives the mount a fixed location. On Autostar handsets turn Daylight
+  Saving off: the handset adds an hour to the UTC offset it's given.
+* **ASTAP:** use the current build (`install-thirdparty.sh`). Debian's `astap-cli` 2024.05
+  failed to solve SV905C colour frames that current versions solve. On a Zero 2 W a solve
+  takes about 0.35-0.7 s with D05, and everything together peaks around 230 of 460 MB RAM.
+
+The `standalone` settings (all off unless set in `config.json`):
+
+| Key | Meaning |
+|---|---|
+| `connect_mount` | Connect the mount at startup and again after a power cycle |
+| `unpark` | Unpark it once connected |
+| `gps_device` | INDI GPS device the mount takes location and time from (`"GPSD"`) |
+| `app_site_time` | Pass the app's location and time to the mount |
+| `system_time` | Send the Pi's clock and time zone to the mount when it's set up, if the clock is synchronised |
+| `site` | Fixed location for the mount, `{"lat": 45.0, "lon": -93.0}` (degrees, east positive) |
+| `set_clock_command` | Command that sets the system clock to a UTC epoch (see `deploy/pi/borkedsight-settime`) |
+
+### Status screen
+
+An Adafruit PiOLED (product 3527, or any 128x32 SSD1306 on I2C) shows what BorkedSight is
+doing: slewing, centering (which iteration and step, and how far off the last solve was),
+solving, calibrating, focusing, centered, or failed and why. When idle it shows where the
+scope points and the box's IP address. It also says when the drivers, mount or camera are
+missing, or the mount is parked or unaligned.
+
+With the power off, plug it onto header pins 1-6. It covers the 3.3 V on pin 1, so a GPS
+module takes its 3.3 V from pin 17 instead. `setup-pi.sh` turns on I2C, and no extra
+packages are needed. If the screen stays dark, `journalctl -u borkedsight` says why. It goes
+dark when BorkedSight stops.
+
+The `display` settings:
+
+| Key | Meaning |
+|---|---|
+| `type` | `"pioled"`, or `null` (the default) for no screen |
+| `brightness` | 0-255, default 40; lower is kinder to dark-adapted eyes |
+| `rotate` | `true` turns the picture upside down |
+| `bus`, `address` | I2C bus and address, default 1 and `"0x3c"` |
+
+### Lost mounts and mount type
+
+An Autostar that hasn't been aligned can report RA 0, Dec 0. **Solve here** then searches the
+whole sky instead of around that position (it also does if a normal solve fails), and stores
+no pointing offset. These `mount` settings go with it:
+
+| Key | Meaning |
+|---|---|
+| `sync_when_lost` | Off by default. After such a solve, sync the mount to it (a rough one-point alignment) if the image scale fits the optics and the position is above the horizon, then check the mount took it. Set the mount's time and site first |
+| `type` | What apps are told: `"altaz"`, `"equatorial"` or `"auto"` (from the INDI driver, else equatorial) |
 
 ## Connect your star-chart app
 

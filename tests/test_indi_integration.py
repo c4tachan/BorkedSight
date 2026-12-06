@@ -3,11 +3,12 @@
 import asyncio
 import base64
 import unittest
+from datetime import datetime, timezone
 
 from borkedsight.devices import Camera, Mount
 from borkedsight.indi import IndiClient, IndiStreamParser
 
-MOUNT, CAM = "EQMod Mount", "SVBONY SV905C"
+MOUNT, CAM, GPS = "EQMod Mount", "SVBONY SV905C", "GPSD"
 FITS = ("SIMPLE  =                    T".ljust(80) + "END".ljust(80)).ljust(2880).encode()
 
 
@@ -20,6 +21,12 @@ def num(dev, name, items, tag="def", state="Ok"):
     child = "defNumber" if tag == "def" else "oneNumber"
     body = "".join(f'<{child} name="{k}">{v}</{child}>' for k, v in items.items())
     return f'<{tag}NumberVector device="{dev}" name="{name}" state="{state}" perm="rw">{body}</{tag}NumberVector>\n'
+
+
+def txt(dev, name, items, tag="def"):
+    child = "defText" if tag == "def" else "oneText"
+    body = "".join(f'<{child} name="{k}">{v}</{child}>' for k, v in items.items())
+    return f'<{tag}TextVector device="{dev}" name="{name}" state="Ok" perm="rw">{body}</{tag}TextVector>\n'
 
 
 def driver_info(dev, interface):
@@ -40,6 +47,10 @@ class FakeIndiServer:
         self.crash_next = False
         self.aborts = 0
         self.abort_clears_busy = True    # False: like drivers that keep reporting Busy
+        self.parked = True
+        self.gps_connected = False
+        self.camera_connect_fails = False
+        self.received = {}               # (device, property) -> last values a client sent
         self.writer = None
 
     async def start(self):
@@ -82,6 +93,11 @@ class FakeIndiServer:
             self.send(sw(MOUNT, "ON_COORD_SET", {"SLEW": False, "TRACK": True, "SYNC": False}))
             self.send(sw(MOUNT, "TELESCOPE_ABORT_MOTION", {"ABORT": False}, "AtMostOne"))
             self.send(sw(MOUNT, "TELESCOPE_PIER_SIDE", {"PIER_WEST": True, "PIER_EAST": False}))
+            self.send(sw(MOUNT, "TELESCOPE_PARK", {"PARK": self.parked, "UNPARK": not self.parked}))
+            self.send(txt(MOUNT, "ACTIVE_DEVICES", {"ACTIVE_GPS": "GPS Simulator", "ACTIVE_DOME": "Dome Simulator"}))
+            self.send(num(MOUNT, "GEOGRAPHIC_COORD", {"LAT": 0, "LONG": 0, "ELEV": 250}))
+            self.send(txt(MOUNT, "TIME_UTC", {"UTC": "", "OFFSET": "0"}))
+            self.send(sw(GPS, "CONNECTION", {"CONNECT": False, "DISCONNECT": True}))
             self.send(driver_info(CAM, 6))       # ccd | guider
             self.send(sw(CAM, "CONNECTION", {"CONNECT": self.connected_cam, "DISCONNECT": not self.connected_cam}))
             if self.connected_cam:
@@ -92,6 +108,16 @@ class FakeIndiServer:
             on = {c.attrib["name"]: (c.text or "").strip() == "On" for c in e}
             if a["name"] == "ON_COORD_SET":
                 self.coord_mode = next(k for k, v in on.items() if v)
+            if a["name"] == "CONNECTION" and a["device"] == CAM and on.get("CONNECT") and self.camera_connect_fails:
+                # Like EQMod with the mount unplugged: Busy, then Alert and still disconnected.
+                self.send(f'<setSwitchVector device="{CAM}" name="CONNECTION" state="Busy">'
+                          '<oneSwitch name="CONNECT">On</oneSwitch><oneSwitch name="DISCONNECT">Off</oneSwitch>'
+                          '</setSwitchVector>\n')
+                await asyncio.sleep(0.05)
+                self.send(f'<setSwitchVector device="{CAM}" name="CONNECTION" state="Alert">'
+                          '<oneSwitch name="CONNECT">Off</oneSwitch><oneSwitch name="DISCONNECT">On</oneSwitch>'
+                          '</setSwitchVector>\n')
+                return
             if a["name"] == "CCD_ABORT_EXPOSURE" and on.get("ABORT"):
                 self.aborts += 1
                 if self.abort_clears_busy:
@@ -99,6 +125,10 @@ class FakeIndiServer:
             self.send(f'<setSwitchVector device="{a["device"]}" name="{a["name"]}" state="Ok">'
                       + "".join(f'<oneSwitch name="{k}">{"On" if v else "Off"}</oneSwitch>' for k, v in on.items())
                       + "</setSwitchVector>\n")
+            if a["name"] == "TELESCOPE_PARK":
+                self.parked = on.get("PARK", False)
+            if a["name"] == "CONNECTION" and a["device"] == GPS:
+                self.gps_connected = on.get("CONNECT", False)
             if a["name"] == "CONNECTION" and a["device"] == CAM:
                 # Like real drivers: functional properties exist only while connected.
                 now = on.get("CONNECT", False)
@@ -142,6 +172,13 @@ class FakeIndiServer:
                 self.send(f'<setBLOBVector device="{CAM}" name="CCD1" state="Ok"><oneBLOB name="CCD1" '
                           f'size="{len(FITS)}" format=".fits">{base64.b64encode(FITS).decode()}</oneBLOB></setBLOBVector>\n')
             self.send(num(CAM, "CCD_EXPOSURE", {"CCD_EXPOSURE_VALUE": 0}, "set", "Ok"))
+        elif e.tag in ("newNumberVector", "newTextVector"):
+            values = {c.attrib["name"]: (c.text or "").strip() for c in e}
+            self.received[(a["device"], a["name"])] = values
+            if e.tag == "newTextVector":
+                self.send(txt(a["device"], a["name"], values, "set"))
+            else:
+                self.send(num(a["device"], a["name"], values, "set"))
 
 
 class IndiIntegrationTests(unittest.TestCase):
@@ -256,6 +293,63 @@ class IndiIntegrationTests(unittest.TestCase):
             data = await cam.expose(0.01)
             self.assertTrue(data.startswith(b"SIMPLE"))
             self.assertTrue(server.connected_cam)
+        self.run_scenario(0, fn, camera_connected=False)
+
+    def test_standalone_setup_follows_gps_and_unparks(self):
+        async def fn(server, client):
+            await client.wait_for(lambda: client.get(MOUNT, "TELESCOPE_PARK") is not None, 5)
+            mount = Mount(client, {"device": "EQMod"})
+            await mount.prepare(GPS, unpark=True)
+            self.assertTrue(server.gps_connected)
+            self.assertFalse(server.parked)
+            self.assertEqual(server.received[(MOUNT, "ACTIVE_DEVICES")],
+                             {"ACTIVE_GPS": GPS, "ACTIVE_DOME": "Dome Simulator"})   # others kept
+            await mount.prepare(GPS, unpark=True)        # idempotent: nothing to change
+            async def received(prop):
+                for _ in range(100):
+                    if (MOUNT, prop) in server.received:
+                        return server.received[(MOUNT, prop)]
+                    await asyncio.sleep(0.02)
+                self.fail(f"server never got {prop}")
+
+            self.assertTrue(await mount.set_site(44.9667, -93.2667))
+            site = await received("GEOGRAPHIC_COORD")
+            self.assertAlmostEqual(float(site["LONG"]), 266.7333)
+            self.assertEqual(float(site["ELEV"]), 250)                                # kept
+            self.assertTrue(await mount.set_time(datetime(2026, 11, 13, 2, 15, 30, tzinfo=timezone.utc), -5))
+            self.assertEqual(await received("TIME_UTC"), {"UTC": "2026-11-13T02:15:30", "OFFSET": "-5.00"})
+        self.run_scenario(0, fn)
+
+    def test_parked_and_unpark(self):
+        async def fn(server, client):
+            server.parked = True
+            await client.wait_for(lambda: client.get(MOUNT, "TELESCOPE_PARK") is not None, 5)
+            mount = Mount(client, {"device": "EQMod"})
+            mount.identify()
+            self.assertTrue(mount.parked())
+            await mount.unpark()
+            self.assertFalse(server.parked)
+            self.assertFalse(mount.parked())
+        self.run_scenario(0, fn)
+
+    def test_standalone_missing_gps_does_not_block_the_mount(self):
+        async def fn(server, client):
+            await client.wait_for(lambda: client.get(MOUNT, "TELESCOPE_PARK") is not None, 5)
+            mount = Mount(client, {"device": "EQMod"})
+            with self.assertLogs("borkedsight.devices", "WARNING") as logs:
+                await mount.prepare("Nope", unpark=True)
+            self.assertIn("GPS device 'Nope' not found", logs.output[0])
+            self.assertFalse(server.parked)
+        self.run_scenario(0, fn)
+
+    def test_failed_connect_reported_without_waiting_out_the_timeout(self):
+        async def fn(server, client):
+            server.camera_connect_fails = True
+            cam = Camera(client, {"device": "SV905"})
+            t0 = asyncio.get_running_loop().time()
+            with self.assertRaisesRegex(Exception, "failed to connect"):
+                await cam.resolve()
+            self.assertLess(asyncio.get_running_loop().time() - t0, 5)
         self.run_scenario(0, fn, camera_connected=False)
 
 

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import unittest
+from datetime import datetime, timezone
 
 from borkedsight.coords import parse_sexagesimal
 from borkedsight.indi import IndiClient, IndiStreamParser
@@ -67,6 +68,14 @@ class FakeMount:
     async def set_slew_rate(self, f):
         self.moves.append(("rate", f))
 
+    altaz = unset = False
+
+    def is_altaz(self):
+        return self.altaz
+
+    def position_unset(self):
+        return self.unset
+
 
 class FakeController:
     def __init__(self):
@@ -103,6 +112,33 @@ class Lx200Tests(unittest.TestCase):
         self.assertEqual(s.feed(b":GD#"), b"-05*23'28#")
         self.assertEqual(s.feed(b":U#:GR#:GD#"), b"05:35.3#-05*23#")
         self.assertEqual(s.feed(b"\x06"), b"P")
+        self.assertEqual(s.feed(b":GW#"), b"GT1#")
+
+    def test_altaz_mount_type_and_unaligned_status(self):
+        ctl = FakeController()
+        ctl.mount.altaz = True
+        s = Lx200Session(ctl)
+        self.assertEqual(s.feed(b"\x06:GW#"), b"AAT1#")
+        ctl.mount.unset = True
+        self.assertEqual(s.feed(b":GW#"), b"AN0#")
+
+    def test_mount_type_from_indi_or_config(self):
+        from borkedsight.devices import Mount
+
+        class Prop:
+            elements = {"Polar": False, "AltAz": True, "Land": False}
+
+        class Client:
+            def __init__(self, prop):
+                self.prop = prop
+
+            def get(self, device, name):
+                return self.prop if name == "Alignment" else None
+        for prop, kind, want in ((Prop, "auto", True), (None, "auto", False),
+                                 (Prop, "equatorial", False), (None, "altaz", True)):
+            m = Mount(Client(prop), {"type": kind})
+            m.device = "Fake"
+            self.assertEqual(m.is_altaz(), want)
 
     def test_goto_split_across_packets(self):
         ctl = FakeController()
@@ -147,6 +183,40 @@ class Lx200Tests(unittest.TestCase):
     async def _drain(s):
         while s.actions:
             await s.actions.pop(0)
+
+    # What SkySafari sends on connecting (US Central daylight time, Minneapolis).
+    SITE_TIME = b":SG+05.0#:St+44*58#:Sg093*16#:SL21:15:30#:SC11/12/26#"
+
+    def test_site_and_time_reach_standalone(self):
+        got = []
+
+        class FakeStandalone:
+            async def app_site(self, lat, lon_east):
+                got.append(("site", round(lat, 4), round(lon_east, 4)))
+
+            async def app_time(self, utc, offset_h):
+                got.append(("time", utc, offset_h))
+
+        s = Lx200Session(FakeController(), standalone=FakeStandalone())
+        self.assertEqual(s.feed(self.SITE_TIME), b"1111" + b"1Updating Planetary Data#" + b" " * 30 + b"#")
+        asyncio.run(self._drain(s))
+        self.assertEqual(got, [("site", 44.9667, -93.2667),
+                               ("time", datetime(2026, 11, 13, 2, 15, 30, tzinfo=timezone.utc), -5.0)])
+
+    def test_site_and_time_ignored_without_standalone(self):
+        s = Lx200Session(FakeController())
+        self.assertTrue(s.feed(self.SITE_TIME).startswith(b"1111"))
+        self.assertEqual(s.actions, [])
+
+    def test_bad_site_and_time_rejected(self):
+        s = Lx200Session(FakeController())
+        self.assertEqual(s.feed(b":St+95*00#:SL25:00:00#:SG+20#:SCxx/yy/zz#"), b"0000")
+
+    def test_eastern_longitude_and_half_hour_offset(self):
+        s = Lx200Session(FakeController())
+        s.feed(b":Sg-077*35#:SG-05:30#")       # Delhi: 77.58 E, UTC+5:30
+        self.assertAlmostEqual(s.app_lon_east, 77 + 35 / 60)
+        self.assertAlmostEqual(s.app_utc_offset, -5.5)
 
     def test_j2000_epoch_converts(self):
         ctl = FakeController()

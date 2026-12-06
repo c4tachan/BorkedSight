@@ -55,12 +55,27 @@ async def _ensure_connected(client: IndiClient, device: str, timeout: float = 30
     if prop and prop.elements.get("CONNECT"):
         return
     log.info("Connecting INDI device %s", device)
+    gen0 = prop.generation if prop else -1
+
+    def outcome():
+        p = client.get(device, "CONNECTION")
+        if p is None:
+            return None
+        if p.elements.get("CONNECT") and p.state != BUSY:
+            return "connected"
+        # A fresh Alert (not one left over from an earlier attempt) means the driver gave up,
+        # e.g. EQMod with the mount unplugged: no point waiting out the timeout.
+        if p.state == ALERT and p.generation > gen0:
+            return "failed"
+        return None
+
     await client.send_switch(device, "CONNECTION", "CONNECT")
     try:
-        await client.wait_for(lambda: (p := client.get(device, "CONNECTION")) is not None
-                              and p.elements.get("CONNECT") and p.state != BUSY, timeout)
+        result = await client.wait_for(outcome, timeout)
     except asyncio.TimeoutError:
         raise DeviceError(f"{device} did not connect within {timeout:.0f} s") from None
+    if result == "failed":
+        raise DeviceError(f"{device} failed to connect (is it plugged in and powered?)")
 
 
 class Mount:
@@ -92,12 +107,97 @@ class Mount:
     def _prop(self, name: str):
         return self.client.get(self.device, name) if self.device else None
 
+    def is_connected(self) -> bool:
+        p = self._prop("CONNECTION")
+        return bool(p and p.elements.get("CONNECT"))
+
+    async def prepare(self, gps_device: str | None = None, unpark: bool = False) -> None:
+        """Standalone setup, normally Ekos's job: follow the GPS, connect, unpark.
+
+        The GPS comes first so location and time work even while the mount is off, and a
+        GPS problem doesn't stop the mount being set up.
+        """
+        self.identify()
+        if gps_device:
+            try:
+                await self.follow_gps(gps_device)
+            except DeviceError as e:
+                log.warning("No GPS: %s", e)
+        await self.resolve()
+        if unpark:
+            await self.unpark()
+
+    async def follow_gps(self, gps: str) -> None:
+        """Connect the INDI GPS driver and make the mount snoop its location and time."""
+        if gps not in self.client.devices():
+            raise DeviceError(f"GPS device {gps!r} not found on the INDI server")
+        await _ensure_connected(self.client, gps)
+        p = self._prop("ACTIVE_DEVICES")
+        if p is None or "ACTIVE_GPS" not in p.elements:
+            log.warning("%s has no ACTIVE_DEVICES.ACTIVE_GPS; it can't follow %s", self.device, gps)
+            return
+        if p.elements.get("ACTIVE_GPS") != gps:
+            log.info("Mount takes location and time from %s", gps)
+            await self.client.send_text(self.device, "ACTIVE_DEVICES",
+                                        {**{k: v or "" for k, v in p.elements.items()}, "ACTIVE_GPS": gps})
+
+    def parked(self) -> bool | None:
+        """True/False from TELESCOPE_PARK; None if disconnected or the driver can't park."""
+        p = self._prop("TELESCOPE_PARK")
+        return None if p is None or not self.is_connected() else bool(p.elements.get("PARK"))
+
+    async def unpark(self) -> None:
+        p = self._prop("TELESCOPE_PARK")
+        if not p or not p.elements.get("PARK"):
+            return
+        log.info("Unparking %s", self.device)
+        await self.client.send_switch(self.device, "TELESCOPE_PARK", "UNPARK")
+        try:
+            await self.client.wait_for(lambda: not self._prop("TELESCOPE_PARK").elements.get("PARK")
+                                       and self._prop("TELESCOPE_PARK").state != BUSY, 30)
+        except asyncio.TimeoutError:
+            raise DeviceError(f"{self.device} did not unpark") from None
+
+    async def set_site(self, lat: float, lon_east: float) -> bool:
+        """Send the observing site; False if the mount has no GEOGRAPHIC_COORD (yet)."""
+        p = self._prop("GEOGRAPHIC_COORD")
+        if not p:
+            return False
+        values = {"LAT": lat, "LONG": lon_east % 360.0}
+        if p.elements.get("ELEV") is not None:
+            values["ELEV"] = p.elements["ELEV"]
+        log.info("Mount site: lat %+.4f, long %.4f E", lat, lon_east % 360.0)
+        await self.client.send_number(self.device, "GEOGRAPHIC_COORD", values)
+        return True
+
+    async def set_time(self, utc, offset_h: float) -> bool:
+        """Send UTC date/time (a datetime) and the local offset (hours east of UTC)."""
+        if not self._prop("TIME_UTC"):
+            return False
+        stamp = utc.strftime("%Y-%m-%dT%H:%M:%S")
+        log.info("Mount time: %s UTC (offset %+.2f h)", stamp, offset_h)
+        await self.client.send_text(self.device, "TIME_UTC", {"UTC": stamp, "OFFSET": f"{offset_h:.2f}"})
+        return True
+
     def position(self) -> tuple[float, float] | None:
         """Mount's own belief of where it points, JNow (RA h, Dec deg)."""
         p = self._prop("EQUATORIAL_EOD_COORD")
         if not p:
             return None
         return p.elements.get("RA"), p.elements.get("DEC")
+
+    def position_unset(self) -> bool:
+        """Connected, but reporting exactly RA 0, Dec 0: an Autostar that hasn't been aligned
+        (or finished starting up) can do this, and it's no use as a position."""
+        pos = self.position()
+        return self.is_connected() and pos is not None and pos[0] == 0.0 and pos[1] == 0.0
+
+    def is_altaz(self) -> bool:
+        kind = str(self.cfg.get("type") or "auto").lower()
+        if kind != "auto":
+            return kind.startswith("alt")
+        p = self._prop("Alignment")
+        return bool(p and p.elements.get("AltAz"))
 
     def is_slewing(self) -> bool:
         p = self._prop("EQUATORIAL_EOD_COORD")
@@ -204,6 +304,15 @@ class Mount:
             return
         await self.client.send_switch(self.device, prop, {elem: start} if start else
                                       {k: False for k in self._prop(prop).element_order})
+
+    def slew_rates(self) -> list[str]:
+        """The driver's TELESCOPE_SLEW_RATE names, slowest first (EQMod: 1x .. 9x, SLEW_MAX, ...)."""
+        p = self._prop("TELESCOPE_SLEW_RATE")
+        return list(p.element_order) if p else []
+
+    async def set_slew_rate_name(self, name: str) -> None:
+        if name in self.slew_rates():
+            await self.client.send_switch(self.device, "TELESCOPE_SLEW_RATE", name)
 
     async def set_slew_rate(self, fraction: float) -> None:
         """fraction 0 (slowest) .. 1 (fastest), mapped onto the driver's TELESCOPE_SLEW_RATE list."""

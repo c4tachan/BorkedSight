@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 config.json
+
+# Saved third-party reference pages (not ours to redistribute)
+/I2C Bus*
+/RoboScope@groups.io*

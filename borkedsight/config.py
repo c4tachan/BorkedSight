@@ -17,6 +17,13 @@ DEFAULTS: dict = {
         "slew_timeout_s": 300,
         "settle_s": 2.0,
         "min_altitude_deg": 5,
+        # What star-chart apps are told: "altaz", "equatorial", or "auto" (the INDI driver's
+        # Alignment setting, which LX200/Autostar drivers have; equatorial if there's none).
+        "type": "auto",
+        # When the mount is lost (it reports exactly 0,0, or only a whole-sky search solved),
+        # "Solve here" syncs the mount to the solved position: a rough one-point alignment.
+        # The mount still needs the right time and site. Otherwise the mount isn't synced.
+        "sync_when_lost": False,
     },
     "camera": {
         "device": "SV905",          # substring of the INDI device name
@@ -58,6 +65,28 @@ DEFAULTS: dict = {
         "sync_calibrates": True,
     },
     "web": {"host": "0.0.0.0", "port": 8095},
+    # For a box running BorkedSight on its own, with no Ekos to set up the mount.
+    "standalone": {
+        "connect_mount": False,     # connect the mount at startup (and again after a power cycle)
+        "unpark": False,            # unpark it once connected
+        "gps_device": None,         # INDI GPS device the mount takes location and time from, e.g. "GPSD"
+        "app_site_time": False,     # pass the star-chart app's location and time to the mount
+        # Send this box's clock and time zone to the mount whenever it's set up, if the clock
+        # is synchronised (NTP or GPS); a stale clock after a boot without either is never sent.
+        "system_time": False,
+        "site": None,               # fixed site for the mount, {"lat": 45.0, "lon": -93.0} (east +)
+        # Command that sets the system clock to a UTC epoch (seconds, appended as the last
+        # argument), run when the app's time is more than a minute off. A box without an RTC
+        # or internet boots with a stale clock, and the mount driver and altitude limits use it.
+        "set_clock_command": None,  # e.g. ["sudo", "-n", "/usr/local/sbin/borkedsight-settime"]
+    },
+    # Small status screen on the box itself (see display.py).
+    "display": {
+        "type": None,               # "pioled": Adafruit PiOLED, or any 128x32 SSD1306 on I2C
+        "bus": 1, "address": "0x3c",
+        "brightness": 40,           # 0-255; low values are kinder to dark-adapted eyes
+        "rotate": False,            # turn the picture 180 degrees
+    },
     "data_dir": "~/.local/share/borkedsight",
 }
 

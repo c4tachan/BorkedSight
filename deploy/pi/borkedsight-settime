@@ -1,0 +1,9 @@
+#!/bin/sh
+# Set the system clock to a UTC epoch (seconds). BorkedSight runs this through sudo when a
+# star-chart app's time shows the clock is off - a box without an RTC or internet boots
+# with a stale clock. Takes exactly one plain integer, nothing else.
+case "$1" in
+    ''|*[!0-9]*) echo "usage: borkedsight-settime EPOCH_SECONDS" >&2; exit 2 ;;
+esac
+[ "$#" -eq 1 ] || { echo "usage: borkedsight-settime EPOCH_SECONDS" >&2; exit 2; }
+exec /usr/bin/date -u -s "@$1"

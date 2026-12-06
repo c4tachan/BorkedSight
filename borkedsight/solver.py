@@ -122,7 +122,11 @@ class AstapSolver(_ScaleMemory):
         radii = list(self.cfg.get("search_radius_deg", [8, 30])) if hint else [180]
         start = time.monotonic()
         last = ""
-        attempts = [(r, z) for r in radii for z in self._downsample_steps(header)]
+        steps = self._downsample_steps(header)
+        if not hint:
+            # A whole-sky miss is slow (20 s on a Pi Zero 2), so start with what worked there.
+            steps = steps[::-1]
+        attempts = [(r, z) for r in radii for z in steps]
         for radius, z in attempts:
             ini = fits_path.with_suffix(".ini")
             wcs_file = fits_path.with_suffix(".wcs")

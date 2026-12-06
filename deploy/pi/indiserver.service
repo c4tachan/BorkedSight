@@ -1,0 +1,15 @@
+[Unit]
+Description=INDI server for BorkedSight (drivers listed in /etc/default/borkedsight-indi)
+After=network.target gpsd.socket
+
+[Service]
+Type=simple
+User=borkedsight
+EnvironmentFile=/etc/default/borkedsight-indi
+# $DRIVERS is split into one argument per driver
+ExecStart=/usr/bin/indiserver -v $DRIVERS
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
