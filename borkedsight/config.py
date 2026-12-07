@@ -10,7 +10,14 @@ from pathlib import Path
 DEFAULTS: dict = {
     "indi": {"host": "localhost", "port": 7624},
     "mount": {
-        "device": "EQMod Mount",
+        # "indi": any INDI telescope driver (EQMod...). "lx200-serial": talk to a Meade
+        # Autostar/LX200 handset directly on serial_port (take its driver out of indiserver).
+        "driver": "indi",
+        "device": "EQMod Mount",    # INDI device name (driver "indi")
+        "serial_port": "/dev/ttyUSB0",
+        "serial_baud": 9600,
+        "poll_interval_s": 1.5,     # serial: position polls (Autostars garble fast polling)
+        "serial_gap_s": 0.25,       # serial: minimum time between commands
         # "offset": never sync EQMod; correct gotos and reported position ourselves.
         # "sync":   send INDI syncs after each solve (adds points to EQMod's model).
         "correction_mode": "offset",

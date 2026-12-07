@@ -13,13 +13,17 @@ from borkedsight.standalone import Standalone, lx200_local_to_utc
 class FakeMount:
     device = "Fake Mount"
 
-    def __init__(self, connected=True):
+    def __init__(self, connected=True, time_delay=0.0):
         self.connected = connected
+        self.time_delay = time_delay
         self.calls = []
         self.prepared = 0
 
     def is_connected(self):
         return self.connected
+
+    def reachable(self):
+        return True
 
     async def prepare(self, gps, unpark):
         self.prepared += 1
@@ -31,6 +35,7 @@ class FakeMount:
 
     async def set_time(self, utc, offset_h):
         self.calls.append(("time", utc, offset_h))
+        await asyncio.sleep(self.time_delay)     # an Autostar "Updating Planetary Data"
         return True
 
 
@@ -83,6 +88,36 @@ class StandaloneTests(unittest.TestCase):
         with mock.patch("borkedsight.standalone.system_clock_synced", return_value=False):
             asyncio.run(s.setup_mount())
         self.assertEqual([c[0] for c in m.calls], ["prepare"])
+
+    def test_app_values_sent_once_in_the_background(self):
+        async def go():
+            m = FakeMount(time_delay=0.5)
+            s = Standalone(m, None, {"app_site_time": True})
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            with mock.patch("borkedsight.standalone.APP_SETTLE_S", 0.05):
+                t0 = time.monotonic()
+                await s.app_site(45, -93)
+                await s.app_time(now, -5)             # :SL
+                await s.app_time(now, -5)             # :SC: the same time, completed again
+                self.assertLess(time.monotonic() - t0, 0.1)   # the app isn't kept waiting
+                await s._push_task
+            self.assertEqual([c[0] for c in m.calls], ["site", "time"])
+        asyncio.run(go())
+
+    def test_reconnected_handset_is_set_up_again(self):
+        async def go():
+            m = FakeMount()
+            m.connections = 1
+            s = Standalone(m, None, {})
+            with mock.patch("borkedsight.standalone.RETRY_S", 0.01):
+                task = asyncio.create_task(s.run())
+                await asyncio.sleep(0.05)
+                self.assertEqual(m.prepared, 1)
+                m.connections = 2                     # power-cycled, reconnected by itself
+                await asyncio.sleep(0.05)
+                task.cancel()
+            self.assertEqual(m.prepared, 2)
+        asyncio.run(go())
 
     def test_clock_set_only_when_far_off(self):
         with tempfile.TemporaryDirectory() as d:

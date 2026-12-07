@@ -165,7 +165,7 @@ class Lx200Session:
             if cmd == "Gt":
                 return format_dec(site[0], False) + "#"
             west = (-site[1]) % 360.0       # LX200 longitudes are positive west
-            d, m = divmod(round(west * 60), 60)
+            d, m = divmod(round(west * 60) % (360 * 60), 60)    # 359.999 -> 000*00, not 360*00
             return f"{d:03d}*{m:02d}#"
         if cmd == "GW":
             # Mount type, tracking (T/N), alignment stars. Not aligned if it has no position yet.

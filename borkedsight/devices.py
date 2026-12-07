@@ -111,6 +111,10 @@ class Mount:
         p = self._prop("CONNECTION")
         return bool(p and p.elements.get("CONNECT"))
 
+    def reachable(self) -> bool:
+        """Worth trying to set up: the INDI server is up."""
+        return self.client.connected
+
     async def prepare(self, gps_device: str | None = None, unpark: bool = False) -> None:
         """Standalone setup, normally Ekos's job: follow the GPS, connect, unpark.
 

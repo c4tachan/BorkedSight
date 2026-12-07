@@ -16,6 +16,7 @@ from .display import make_display
 from .indi import IndiClient
 from .lx200 import Lx200Server
 from .preview import AVAILABLE as PREVIEW_AVAILABLE, Previewer
+from .serialmount import make_mount
 from .solver import make_solver
 from .standalone import Standalone
 from .web import WebServer
@@ -28,7 +29,8 @@ async def run(cfg: dict) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
 
     indi = IndiClient(cfg["indi"]["host"], int(cfg["indi"]["port"]))
-    mount = Mount(indi, cfg["mount"])
+    mount = make_mount(indi, cfg["mount"])
+    indi_mount = isinstance(mount, Mount)
     camera = Camera(indi, cfg["camera"])
     solver = make_solver(cfg["solver"], cfg["optics"])
     preview_path = data_dir / "preview.jpg"
@@ -37,6 +39,8 @@ async def run(cfg: dict) -> None:
     standalone = Standalone(mount, indi, cfg["standalone"])
 
     indi.start()
+    if not indi_mount:
+        mount.start()           # a handset on a serial port: nobody else will connect it
     await Lx200Server(ctl, cfg["lx200"]["host"], int(cfg["lx200"]["port"]), cfg["lx200"]["epoch"],
                       standalone).start()
     await WebServer(ctl, indi, cfg["web"]["host"], int(cfg["web"]["port"]), preview_path).start()
@@ -47,14 +51,16 @@ async def run(cfg: dict) -> None:
     # This never *connects* anything: StellarMate's profile (or the user) does that, and
     # we don't want to keep poking EQMod while the mount is powered off. Standalone mode
     # (no Ekos) is the exception: then we connect and set up the mount ourselves.
+    # A serial handset logs its own connection state, so it isn't in this loop.
     tasks = []
     if standalone.manages_mount:
         tasks.append(asyncio.create_task(standalone.run()))
+    discovered = (("mount", mount), ("camera", camera)) if indi_mount else (("camera", camera),)
 
     async def discover():
         last = {}
         while True:
-            for name, dev in (("mount", mount), ("camera", camera)):
+            for name, dev in discovered:
                 try:
                     msg = f"found {dev.identify()}" if indi.connected else "INDI server not connected"
                 except Exception as e:
@@ -83,6 +89,8 @@ async def run(cfg: dict) -> None:
         task.cancel()
     if display_task:
         await asyncio.wait({display_task}, timeout=2)    # it blanks the screen on the way out
+    if not indi_mount:
+        await mount.close()
     await indi.stop()
 
 

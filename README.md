@@ -121,7 +121,8 @@ sudo reboot
 ```
 
 * **Drivers** are listed in `/etc/default/borkedsight-indi` (EQMod, SVBONY and GPSD by
-  default).
+  default). A Meade Autostar can skip INDI (see
+  [Meade Autostar on a serial port](#meade-autostar-on-a-serial-port)).
 * **Wi-Fi:** at boot the Pi joins a known network if one is in range (home, for SSH and
   updates). Otherwise, after a minute, it starts the **BorkedSight** hotspot (default
   password `borkedsight`). The Pi is then `10.42.0.1`: LX200 on port 4030, the web page on
@@ -183,6 +184,32 @@ no pointing offset. These `mount` settings go with it:
 |---|---|
 | `sync_when_lost` | Off by default. After such a solve, sync the mount to it (a rough one-point alignment) if the image scale fits the optics and the position is above the horizon, then check the mount took it. Set the mount's time and site first |
 | `type` | What apps are told: `"altaz"`, `"equatorial"` or `"auto"` (from the INDI driver, else equatorial) |
+
+### Meade Autostar on a serial port
+
+BorkedSight can talk to a Meade Autostar (or other LX200-protocol) handset directly, without
+INDI's mount driver. It does everything the INDI route does, and it can also read the
+handset's screen, press its keys and slew to an altitude and azimuth. Tested on an Autostar
+#497 with 43Eg firmware, through a #505 cable and a USB serial adapter.
+
+```json
+"mount": { "driver": "lx200-serial", "serial_port": "/dev/serial/by-id/usb-FTDI_..." }
+```
+
+Take the mount driver (`indi_lx200autostar`) out of `/etc/default/borkedsight-indi`, since
+only one program can use the port. INDI still runs the camera.
+
+| Key | Meaning |
+|---|---|
+| `driver` | `"indi"` (default) or `"lx200-serial"` |
+| `serial_port` | The handset's serial port, default `/dev/ttyUSB0`. A `/dev/serial/by-id/` name survives replugging |
+| `serial_baud` | Default 9600 (the Autostar's rate) |
+| `poll_interval_s` | How often the position and slew state are read (3 queries), default 1.5 s. Autostars can answer with garbage when polled much faster than once or twice a second |
+| `serial_gap_s` | Minimum time between commands, default 0.25 s |
+
+A GPS can't feed the handset directly the way it feeds INDI mounts. It sets the Pi's clock
+through chrony, and `standalone.system_time` passes that on. The handset has no park, so
+`unpark` does nothing. Stop and the app's arrow keys work as usual.
 
 ## Connect your star-chart app
 

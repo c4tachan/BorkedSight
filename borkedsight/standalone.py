@@ -2,7 +2,8 @@
 
 On StellarMate, Ekos connects the mount, gives it the site and time and unparks it. A
 small box running only indiserver and BorkedSight has nobody to do that, so this does,
-using a GPS (through the INDI GPS driver, which INDI mounts can follow directly), the
+for an INDI mount or a handset on a serial port (serialmount.py), using a GPS (through the
+INDI GPS driver, which INDI mounts can follow directly), the
 location and time that star-chart apps send over LX200 when they connect, and/or the
 box's own synchronised clock and a configured site.
 """
@@ -21,6 +22,7 @@ log = logging.getLogger(__name__)
 
 RETRY_S = 5.0
 MAX_RETRY_S = 30.0
+APP_SETTLE_S = 1.0       # an app sends site and time in a burst on connecting: send them once
 
 
 class Standalone:
@@ -29,10 +31,19 @@ class Standalone:
         self.site: tuple[float, float] | None = None              # (lat, east long) from the app
         self.time: tuple[datetime, float, float] | None = None    # (UTC, offset h, monotonic at receipt)
         self.ready = False
+        self._setup_connection = None     # mount.connections when it was last set up
+        self._site_pending = self._time_pending = False
+        self._push_task: asyncio.Task | None = None
 
     @property
     def manages_mount(self) -> bool:
         return bool(self.cfg.get("connect_mount"))
+
+    def _mount_connection(self):
+        """Which connection the mount is on. A serial handset reconnects by itself (counted
+        in its .connections), so a handset that was power-cycled is set up again; INDI
+        mounts show the reconnect as is_connected() going false instead."""
+        return getattr(self.mount, "connections", None)
 
     # ------------------------------------------------------------ mount setup
 
@@ -41,7 +52,10 @@ class Standalone:
         last = None
         delay = RETRY_S
         while True:
-            if self.indi.connected and not (self.ready and self.mount.is_connected()):
+            if self.ready and self._mount_connection() != self._setup_connection:
+                log.info("Standalone: the mount reconnected; setting it up again")
+                self.ready = False
+            if self.mount.reachable() and not (self.ready and self.mount.is_connected()):
                 try:
                     await self.setup_mount()
                     msg = f"{self.mount.device} ready"
@@ -58,6 +72,7 @@ class Standalone:
 
     async def setup_mount(self) -> None:
         await self.mount.prepare(self.cfg.get("gps_device"), bool(self.cfg.get("unpark")))
+        self._setup_connection = self._mount_connection()
         await self._send_box_values()
         await self._send_app_values()
         self.ready = True
@@ -81,19 +96,41 @@ class Standalone:
         if not self.cfg.get("app_site_time"):
             return
         self.site = (lat, lon_east)
-        if self.mount.is_connected():
-            await self.mount.set_site(lat, lon_east)
+        self._site_pending = True
+        self._push_soon()
 
     async def app_time(self, utc: datetime, offset_h: float) -> None:
         if not self.cfg.get("app_site_time"):
             return
         self.time = (utc, offset_h, time.monotonic())
+        self._time_pending = True
         await self._set_clock(utc)
-        if self.mount.is_connected():
-            await self.mount.set_time(utc, offset_h)
+        self._push_soon()
+
+    def _push_soon(self) -> None:
+        """Pass the app's site and time on to the mount in the background. The LX200 session
+        waits for its actions, and an Autostar can take 20 s over a new date ("Updating
+        Planetary Data"): the app's next commands mustn't wait that long."""
+        if self.mount.is_connected() and (self._push_task is None or self._push_task.done()):
+            self._push_task = asyncio.create_task(self._push_app_values())
+
+    async def _push_app_values(self) -> None:
+        await asyncio.sleep(APP_SETTLE_S)      # :SL and :SC can each complete the time
+        try:
+            while self.mount.is_connected() and (self._site_pending or self._time_pending):
+                if self._site_pending:
+                    self._site_pending = False
+                    await self.mount.set_site(*self.site)
+                if self._time_pending:
+                    self._time_pending = False
+                    utc, offset_h, received = self.time
+                    await self.mount.set_time(utc + timedelta(seconds=time.monotonic() - received), offset_h)
+        except Exception as e:
+            log.warning("Passing the app's site/time to the mount failed: %s", e)
 
     async def _send_app_values(self) -> None:
         """Values the app sent before the mount was up. A GPS fix overrides them later."""
+        self._site_pending = self._time_pending = False
         if self.site:
             await self.mount.set_site(*self.site)
         if self.time:

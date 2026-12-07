@@ -9,7 +9,8 @@ from pathlib import Path
 
 from borkedsight.centering import Controller
 from borkedsight.config import load_config
-from borkedsight.coords import clamp_dec, jnow_to_j2000, lst_hours, norm_hours, separation_deg
+from borkedsight.coords import (clamp_dec, j2000_to_jnow, jnow_to_j2000, lst_hours, norm_hours,
+                                separation_deg)
 from borkedsight.solver import SolveError, SolveResult
 from borkedsight.wcs import TanWcs
 
@@ -145,20 +146,39 @@ class FakePreviewer:
 
 
 class SimSolver:
-    """Returns a plate solution consistent with where the main scope truly points."""
+    """Returns a plate solution consistent with where the main scope truly points.
+
+    Like ASTAP, the solution's reference pixel (CRPIX) is the image center, not the
+    boresight, so the frame's rotation decides where on the sky the boresight pixel lands.
+    """
 
     def __init__(self, mount):
         self.mount = mount
         self.calls = 0
         self.boresight_by_pier = {}
+        self.rotation = lambda: ROTATION    # radians; tests can vary it by pier side or per frame
+        self.last_wcs = None
 
     async def solve(self, path, hint):
         self.calls += 1
         ra2k, dec2k = jnow_to_j2000(*self.mount.truth())
-        c, s = math.cos(ROTATION), math.sin(ROTATION)
+        rot = self.rotation()
+        c, s = math.cos(rot), math.sin(rot)
+        cd = (-SCALE * c, SCALE * s, SCALE * s, SCALE * c)
         # Flexure: the main scope's pixel in the guide image can differ per pier side.
         bore = self.boresight_by_pier.get(self.mount.pier, TRUE_BORESIGHT)
-        wcs = TanWcs(ra2k * 15, dec2k, *bore, -SCALE * c, SCALE * s, SCALE * s, SCALE * c)
+        center = ((WIDTH + 1) / 2, (HEIGHT + 1) / 2)
+        # Find the guide-image center's sky position that puts the main scope's true
+        # position exactly on the boresight pixel.
+        crval = [ra2k * 15, dec2k]
+        for _ in range(50):
+            wcs = TanWcs(*crval, *center, *cd)
+            ra_h, dec = wcs.pix_to_world(*bore)
+            dra_deg = ((ra2k - ra_h + 12) % 24 - 12) * 15
+            if abs(dra_deg) < 1e-12 and abs(dec2k - dec) < 1e-12:
+                break
+            crval = [crval[0] + dra_deg, crval[1] + dec2k - dec]
+        self.last_wcs = wcs
         return SolveResult(wcs, 0.1)
 
 
@@ -813,6 +833,69 @@ class CenteringTests(unittest.TestCase):
             ctl.clear_calibration()
             self.assertIsNone(ctl.boresight)
             self.assertFalse((Path(self.tmp.name) / "calibration.json").exists())
+        asyncio.run(scenario())
+
+    def _main_scope_from_guide_center(self) -> tuple[float, float]:
+        """Where the main scope points relative to the last guide image's center, as
+        (east, north) arcminutes on the sky."""
+        w = self.solver.last_wcs
+        ra_h, dec = self.mount.truth()
+        ra0, dec0 = j2000_to_jnow(*w.pix_to_world(w.crpix1, w.crpix2))   # JNow, like truth()
+        east = ((ra_h - ra0 + 12) % 24 - 12) * 15 * math.cos(math.radians(dec)) * 60
+        return east, (dec - dec0) * 60
+
+    def test_frame_rotation_across_a_meridian_flip(self):
+        """Rigid scopes: one calibration serves both pier sides, but after the flip the frame
+        is turned 180 deg, so the main scope sits on the opposite side of the guide-image
+        center on the sky. Centering must still converge."""
+        self.solver.rotation = lambda: ROTATION + (math.pi if self.mount.pier == "east" else 0.0)
+
+        async def scenario():
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            ctl.calibrate(star, "west star")
+            await self.finish(ctl)
+            self.assertAlmostEqual(ctl.boresight.x, TRUE_BORESIGHT[0], places=2)
+            self.assertAlmostEqual(ctl.boresight.y, TRUE_BORESIGHT[1], places=2)
+            west = self._main_scope_from_guide_center()
+
+            # Flip. The mount's pointing error differs on the other side too.
+            self.mount.pier = "east"
+            self.mount.error = (-0.03, 0.5)
+            self.assertTrue(ctl.status()["boresight"]["borrowed"])
+            target = (10.14, 11.97)
+            ctl.goto(*target)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "centered", ctl.detail)
+            self.assertLess(separation_deg(*self.mount.truth(), *target) * 3600, ctl.tolerance_arcsec)
+
+            # The simulation really turned the sky: the main scope's direction from the guide
+            # center reversed (about 0.4 deg each way).
+            east = self._main_scope_from_guide_center()
+            cos = (west[0] * east[0] + west[1] * east[1]) / (math.hypot(*west) * math.hypot(*east))
+            self.assertLess(cos, -0.99)
+            self.assertGreater(math.hypot(*east), 20)
+        asyncio.run(scenario())
+
+    def test_field_rotation_between_frames(self):
+        """Alt/az: the field turns a little in every frame; each solve carries its own rotation."""
+        frames = iter(range(1000))
+        self.solver.rotation = lambda: ROTATION + math.radians(25.0 * next(frames))
+
+        async def scenario():
+            ctl = self.make_controller()
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            ctl.calibrate(star, "star")
+            await self.finish(ctl)
+            target = (10.14, 11.97)
+            self.mount.error = (0.04, -0.6)
+            ctl.goto(*target)
+            await self.finish(ctl)
+            self.assertEqual(ctl.state, "centered", ctl.detail)
+            self.assertLess(separation_deg(*self.mount.truth(), *target) * 3600, ctl.tolerance_arcsec)
+            self.assertGreaterEqual(self.solver.calls, 3)     # several frames, each turned further
         asyncio.run(scenario())
 
     def test_legacy_single_calibration_file_is_used_on_both_sides(self):
