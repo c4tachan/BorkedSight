@@ -11,6 +11,7 @@
 #
 # BASE_URL=... picks another Raspberry Pi OS image (an .img.xz with a .sha256 next to it).
 # INDI_VERSION and INDI_DRIVERS are passed to deploy/pi/build-indi.sh.
+# INDI_CACHE=file.tar.gz reuses (or saves) the INDI build; see build-indi.sh.
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-borkedsight-pi-arm64}
@@ -83,9 +84,10 @@ rm -rf "$MNT/opt/borkedsight"
 mkdir -p "$MNT/opt/borkedsight"
 # safe.directory: we're root, the checkout belongs to the CI user
 git -c safe.directory="$REPO" -C "$REPO" archive --format=tar HEAD | tar -x -C "$MNT/opt/borkedsight"
-git -c safe.directory="$REPO" -C "$REPO" describe --tags --always     > "$MNT/opt/borkedsight/VERSION" 2>/dev/null || :
+git -c safe.directory="$REPO" -C "$REPO" describe --tags --always > "$MNT/opt/borkedsight/VERSION" || :
 
 say "Inside the image"
+if [ -n "${INDI_CACHE:-}" ] && [ -s "$INDI_CACHE" ]; then cp "$INDI_CACHE" "$MNT/tmp/indi.tar.gz"; fi
 cat > "$MNT/tmp/provision.sh" <<EOF
 #!/bin/sh
 set -eu
@@ -93,13 +95,20 @@ export HOME=/root DEBIAN_FRONTEND=noninteractive
 id $SVC_USER >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/borkedsight \
     --shell /usr/sbin/nologin --comment "BorkedSight service" $SVC_USER
 cd /opt/borkedsight
-REPLACE_DEBIAN_INDI=1 CLEAN=1 sh deploy/pi/build-indi.sh
+apt-get update -qq
+apt-get install -y -q --no-install-recommends curl unzip ca-certificates
+REPLACE_DEBIAN_INDI=1 CLEAN=1 ${INDI_CACHE:+INDI_CACHE=/tmp/indi.tar.gz} sh deploy/pi/build-indi.sh
 SKIP_SVBONY=1 sh deploy/pi/install-thirdparty.sh
 rm -rf /root/src
 BS_USER=$SVC_USER sh deploy/pi/setup-pi.sh
 apt-get clean
 EOF
 chroot "$MNT" /bin/sh /tmp/provision.sh
+if [ -n "${INDI_CACHE:-}" ] && [ -s "$MNT/tmp/indi.tar.gz" ]; then
+    mkdir -p "$(dirname "$INDI_CACHE")"
+    mv "$MNT/tmp/indi.tar.gz" "$INDI_CACHE"
+fi
+rm -f "$MNT/tmp/indi.tar.gz"
 
 say "Tidy up"
 rm -f "$MNT/tmp/provision.sh" "$MNT/usr/sbin/policy-rc.d"

@@ -28,7 +28,7 @@ command -v indiserver >/dev/null && INDI_PKGS=""       # already built from sour
 sudo apt-get update -qq
 # shellcheck disable=SC2086
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-    $INDI_PKGS gpsd gpsd-clients chrony dnsmasq-base python3-numpy python3-pil
+    $INDI_PKGS gpsd gpsd-clients chrony dnsmasq-base python3-numpy python3-pil curl unzip
 
 say "Boot config: headless, GPS on the GPIO serial port"
 if ! grep -q "^# BorkedSight" "$BOOT/config.txt"; then
