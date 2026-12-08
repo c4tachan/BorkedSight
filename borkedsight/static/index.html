@@ -209,14 +209,15 @@ let lastFrameTime = 0;
 
 function coords() { return { ra: $('ra').value, dec: $('dec').value, epoch: 'j2000' }; }
 
-// POST an action; whether it was accepted. Then refresh the status, unless told not to.
+// POST an action; its reply if it was accepted, else null. Then refresh the status, unless
+// told not to.
 async function act(name, body, thenRefresh = true) {
-  let ok = false;
+  let ok = null;
   try {
     const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
     const j = await r.json();
     refreshMin = refreshSent + 1;   // status asked for before this answer is out of date now
-    ok = !!j.ok;
+    ok = j.ok ? j : null;
     if (!j.ok && j.error) alert(j.error);
   } catch (e) { alert('Request failed: ' + e); }
   if (thenRefresh) await refresh();
@@ -275,7 +276,7 @@ async function refresh() {
   }
   const state = s.state + (s.busy ? ' …' : '');
   $('state').textContent = state;
-  focusState(seq, s);
+  focusState(s);
   $('detail').textContent = s.detail || '';
   $('target').textContent = s.target ? `${pos(s.target)}${s.target.label ? '  (' + s.target.label + ')' : ''}` : '–';
   $('pointing').innerHTML = s.position_unset
@@ -341,15 +342,16 @@ function stopMount() {
 
 // ---------------------------------------------------------------- focus loop
 // One button: it starts the loop, and while the loop runs it's lit and stops it.
-// A start the server accepted can take a moment to show as "focusing" (it first lets the
-// task it replaced clean up). Meanwhile the button counts it as running, so a tap stops it;
-// only a status asked for after the start was accepted can end that.
+// The server numbers its tasks, and the status names the focus loop's task while the current
+// task is one ("focus_task"), even before its state says "focusing" (the server first lets
+// the task it replaced clean up, up to 10 s). Stop names that task, so it can't stop another
+// task (a goto from the app, say) that has replaced the loop, even if the page hasn't heard
+// about it yet.
+let runningTask = 0;   // the focus loop the button shows running: its task number, 0 = none
 let focusing = false;
-let focusPending = false;   // an accepted start not yet seen as "focusing"
-let focusPendingAfter = 0;  // ... accepted after status request number focusPendingAfter was sent
-function focusState(seq, s) {
-  if (focusPending && seq > focusPendingAfter && (s.state === 'focusing' || !s.busy)) focusPending = false;
-  focusing = (s.busy && s.state === 'focusing') || focusPending;
+function focusState(s) {
+  runningTask = s.focus_task || 0;
+  focusing = runningTask > 0;
   showFocus();
 }
 function showFocus() {
@@ -365,12 +367,17 @@ async function toggleFocus() {
   focusSending = true;
   try {
     if (focusing) {
-      focusPending = false;
-      if (await act('stop', null, false)) focusing = false;   // stop() waits for the loop to end
-    } else if (await act('focus', { exposure_s: $('fexp').value }, false)) {
-      focusPending = true;
-      focusPendingAfter = refreshSent;
-      focusing = true;
+      const task = runningTask;
+      if (await act('stop', { task }, false)) {   // stop() waits for the loop to end
+        runningTask = 0;
+        focusing = false;
+      }
+    } else {
+      const j = await act('focus', { exposure_s: $('fexp').value }, false);
+      if (j && j.task) {   // shown running at once; the next status confirms it
+        runningTask = j.task;
+        focusing = true;
+      }
     }
   } finally { focusSending = false; }
   showFocus();
