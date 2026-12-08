@@ -471,22 +471,24 @@ function showFocus() {
   b.setAttribute('aria-pressed', focusing ? 'true' : 'false');
   b.textContent = focusing ? 'Focus loop running – tap to stop' : 'Start focus loop';
 }
-let focusSending = false;   // ignore a second tap until the first one's answer is in
+// Ignore a second tap until the first one's start or stop is answered. Only until then: the
+// status refresh afterwards runs unlocked, so a slow status request can't block a Stop.
+let focusSending = false;
 async function toggleFocus() {
   if (focusSending) return;
   focusSending = true;
   try {
     if (focusing) {
       focusPending = false;
-      await act('stop');
+      if (await act('stop', null, false)) focusing = false;   // stop() waits for the loop to end
     } else if (await act('focus', { exposure_s: $('fexp').value }, false)) {
       focusPending = true;
       focusPendingAfter = refreshSent;
       focusing = true;
-      showFocus();
-      await refresh();
-    } else await refresh();
+    }
   } finally { focusSending = false; }
+  showFocus();
+  await refresh();
 }
 
 // Poll faster while the focus loop runs, so each new frame shows up promptly.

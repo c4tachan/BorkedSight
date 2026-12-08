@@ -95,10 +95,10 @@ class ControlPageTest(unittest.TestCase):
         self.assertLess(guard, body.index("focusState(seq, s)"))
 
     def test_focus_loop_has_one_toggle_button(self):
-        self.assertNotIn("act('stop')", self.html.split("<script>", 1)[0])   # no separate stop button
+        self.assertNotIn("act('stop'", self.html.split("<script>", 1)[0])   # no separate stop button
         self.assertIn("toggleFocus()", self.page.by_id["focusbtn"]["attrs"]["onclick"])
         body = self._function("toggleFocus")
-        self.assertIn("act('stop')", body)
+        self.assertIn("act('stop'", body)
         self.assertIn("act('focus'", body)
 
     def test_an_accepted_focus_start_counts_as_running_until_the_status_says_otherwise(self):
@@ -106,7 +106,11 @@ class ControlPageTest(unittest.TestCase):
         toggle = self._function("toggleFocus")
         self.assertIn("act('focus', { exposure_s: $('fexp').value }, false)", toggle)  # no refresh yet...
         self.assertLess(toggle.index("focusPending = true"), toggle.index("await refresh()"))  # ...until this
-        self.assertIn("focusPending = false", toggle.split("act('stop')")[0])
+        self.assertIn("focusPending = false", toggle.split("act('stop'")[0])
+        # The tap lock covers the start/stop request only, not the status refresh after it.
+        self.assertIn("act('stop', null, false)", toggle)
+        self.assertLess(toggle.index("focusSending = false"), toggle.index("await refresh()"))
+        self.assertEqual(toggle.count("await refresh()"), 1)
         state = self._function("focusState")
         self.assertIn("seq > focusPendingAfter", state)    # only a status asked for afterwards ends it
         self.assertIn("|| focusPending", state)
