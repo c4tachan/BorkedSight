@@ -124,6 +124,7 @@ class Controller:
         self.frame: dict | None = None     # last guide frame (solved or not): stats for the page
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
+        self.task_id = 0                  # number of the latest task started (web page: which one runs)
         self._goto_in_flight = False      # a goto sent by us that may not show as Busy yet
         self._last_motion = 0.0           # monotonic time of the last manual move / aborted slew
         self._jog_dirs: dict[str, str] = {}   # web joystick: axis ("ns"/"we") -> direction moving
@@ -212,6 +213,7 @@ class Controller:
             "state": self.state,
             "detail": self.detail,
             "busy": self.busy,
+            "task": self.task_id,
             "mode": self.mode,
             "target": _fmt(self.target) | {"label": self.target_label} if self.target else None,
             "pointing": _fmt(rep) if rep else None,
@@ -298,10 +300,12 @@ class Controller:
         self._start(self._focus_loop(exp))
         return None
 
-    async def stop(self) -> None:
-        """Stop the current task (focus loop, centering...) without touching the mount."""
+    async def stop(self, task_id: int | None = None) -> None:
+        """Stop the current task (focus loop, centering...) without touching the mount.
+        With task_id, only if that task is still the current one: a page that meant to stop
+        its focus loop mustn't stop a goto that has replaced it."""
         task = self._task
-        if task is None or task.done():
+        if task is None or task.done() or (task_id is not None and task_id != self.task_id):
             return
         _cancel(task)
         await asyncio.wait({task}, timeout=CLEANUP_TIMEOUT_S)   # it aborts its own exposure
@@ -520,6 +524,7 @@ class Controller:
     def _start(self, coro) -> None:
         prev = self._task if self.busy else None
         _cancel(prev)
+        self.task_id += 1
         self._task = asyncio.create_task(self._guard(coro, prev))
 
     async def _guard(self, coro, prev: asyncio.Task | None = None) -> None:
