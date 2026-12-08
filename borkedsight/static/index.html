@@ -6,15 +6,23 @@
 <title>BorkedSight</title>
 <style>
   /* Night-vision palette: red on black only. */
-  :root { --bg:#000; --panel:#140000; --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; }
+  :root { --bg:#000; --panel:#140000; --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040;
+          --barh: 56px; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
-  main { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px 16px calc(var(--barh) + 84px); }
   h1 { font-size: 18px; margin: 4px 0 0; letter-spacing: .04em; }
   a.settings { float: right; color: var(--fg); font-size: 14px; font-weight: 400; letter-spacing: 0; }
-  .tagline { margin: 2px 0 12px; color: var(--dim); font-size: 13px; font-style: italic; }
+  .tagline { margin: 2px 0 8px; color: var(--dim); font-size: 13px; font-style: italic; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 8px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  [hidden] { display: none !important; }
+  /* Tabs: one section of the page at a time. */
+  nav { position: sticky; top: 0; z-index: 5; background: var(--bg); display: flex; gap: 4px;
+        margin: 0 -16px 12px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  nav button { flex: 1 0 auto; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0;
+               padding: 10px 8px; font-weight: 400; color: var(--dim); }
+  nav button[aria-selected="true"] { color: var(--hi); border-color: var(--line); background: var(--panel); font-weight: 600; }
   .state { font-size: 22px; font-weight: 600; color: var(--hi); }
   .detail { color: var(--fg); min-height: 1.4em; }
   dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0 0; }
@@ -25,22 +33,50 @@
   button:active { background: var(--line); }
   button.danger { border-color: var(--hi); color: var(--hi); grid-column: 1 / -1; }
   button.wide { grid-column: 1 / -1; }
-  button[hidden] { display: none; }
   button.quiet { border-color: var(--dim); color: var(--dim); font-weight: 400; }
   input { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px;
           padding: 10px; font: inherit; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
   img { width: 100%; border-radius: 6px; filter: sepia(1) saturate(6) hue-rotate(-50deg) brightness(.8); display: none; }
   ol { margin: 0 0 10px; padding-left: 20px; color: var(--dim); }
-  #log { font: 12px/1.35 ui-monospace, monospace; color: var(--dim); max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+  #log { font: 12px/1.35 ui-monospace, monospace; color: var(--dim); white-space: pre-wrap; }
   .err { color: var(--hi); }
   .focusrow { margin: 10px 0 8px; align-items: center; }
   .focusrow label { color: var(--dim); }
   .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
   #frame { font-variant-numeric: tabular-nums; margin-top: 6px; }
-  /* Joystick: touch anywhere on the pad; that spot is the centre, drag to move. */
-  #pad { position: relative; width: min(100%, 300px); aspect-ratio: 1; margin: 0 auto; border-radius: 50%;
-         border: 1px solid var(--dim); background: radial-gradient(circle, var(--line) 0 3%, transparent 3.5%);
+  select { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px;
+           padding: 10px; font: inherit; }
+  .checks { display: flex; gap: 16px; color: var(--dim); margin-top: 4px; }
+  .checks input { width: auto; }
+  #focusbtn[aria-pressed="true"] { background: var(--line); border-color: var(--hi); color: var(--hi); }
+
+  /* Status line, always at the bottom: state + latest log message, and a stop button. */
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; height: var(--barh); background: var(--bg);
+         border-top: 1px solid var(--line); }
+  #bar > div { max-width: 640px; height: 100%; margin: 0 auto; padding: 6px 16px; display: flex; gap: 10px; align-items: center; }
+  #barinfo { flex: 1; min-width: 0; background: none; border: none; padding: 0; text-align: left; font-weight: 400; }
+  #barinfo:active { background: none; }
+  #barstate { display: block; color: var(--hi); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #barmsg { display: block; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #barstop { flex: none; padding: 8px 14px; border-color: var(--hi); color: var(--hi); }
+
+  /* Joystick: a floating button opens a see-through panel over whatever tab is showing. */
+  #joybtn { position: fixed; right: 16px; bottom: calc(var(--barh) + 14px); z-index: 15; width: 60px; height: 60px;
+            padding: 0; border-radius: 50%; border-color: var(--fg); background: rgba(20, 0, 0, .85);
+            display: flex; align-items: center; justify-content: center; }
+  #joybtn svg { width: 34px; height: 34px; stroke: currentColor; fill: none; stroke-width: 2;
+                stroke-linecap: round; stroke-linejoin: round; }
+    #joy { position: fixed; left: 0; right: 0; bottom: var(--barh); z-index: 10; pointer-events: none; }
+  #joy > div { pointer-events: auto; max-width: 480px; margin: 0 auto; padding: 12px 16px 12px;
+               background: rgba(20, 0, 0, .86); border: 1px solid var(--line); border-bottom: none;
+               border-radius: 14px 14px 0 0; max-height: calc(100vh - var(--barh) - 8px); overflow-y: auto; }
+  #joy h2 { display: flex; justify-content: space-between; align-items: center; }
+  #joy h2 button { padding: 4px 12px; font-size: 13px; letter-spacing: 0; text-transform: none; }
+  #joy:not([hidden]) ~ #joybtn { display: none; }   /* the panel has its own Close */
+  /* Touch anywhere on the pad; that spot is the centre, drag to move. */
+  #pad { position: relative; width: min(100%, 280px, 45vh); aspect-ratio: 1; margin: 0 auto; border-radius: 50%;
+         border: 1px solid var(--dim); background: radial-gradient(circle, var(--line) 0 3%, rgba(0,0,0,.35) 3.5%);
          touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #pad.active { border-color: var(--fg); }
   #knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
@@ -49,10 +85,8 @@
   #lblU { top: 6px; left: 50%; transform: translateX(-50%); } #lblD { bottom: 6px; left: 50%; transform: translateX(-50%); }
   #lblL { left: 10px; top: 50%; transform: translateY(-50%); } #lblR { right: 10px; top: 50%; transform: translateY(-50%); }
   #jogstate { text-align: center; min-height: 1.4em; margin-top: 8px; font-variant-numeric: tabular-nums; }
-  select { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px;
-           padding: 10px; font: inherit; }
-  .checks { display: flex; gap: 16px; color: var(--dim); margin-top: 4px; }
-  .checks input { width: auto; }
+  #joy .focusrow { margin: 6px 0; }
+  #joy select { padding: 6px 10px; background: rgba(0,0,0,.6); }
 </style>
 </head>
 <body>
@@ -60,34 +94,103 @@
   <h1>BorkedSight <a class="settings" href="/config">Settings</a></h1>
   <p class="tagline">bringing easy plate solving to visual observations</p>
 
-  <section>
-    <div class="state" id="state">connecting…</div>
-    <div class="detail" id="detail"></div>
-    <dl>
-      <dt>Target</dt><dd id="target">–</dd>
-      <dt>Pointing</dt><dd id="pointing">–</dd>
-      <dt>Last solve</dt><dd id="last">–</dd>
-      <dt>Pier side</dt><dd id="pier">–</dd>
-      <dt>Offset</dt><dd id="offset">–</dd>
-      <dt>Boresight</dt><dd id="bore">–</dd>
-      <dt>Devices</dt><dd id="devices">–</dd>
-    </dl>
-  </section>
+  <nav role="tablist" aria-label="Sections">
+    <button role="tab" data-tab="control">Control</button>
+    <button role="tab" data-tab="goto">Goto</button>
+    <button role="tab" data-tab="calibrate">Calibrate</button>
+    <button role="tab" data-tab="camera">Camera</button>
+    <button role="tab" data-tab="log">Log</button>
+  </nav>
 
-  <section>
-    <h2>Actions</h2>
-    <div class="buttons">
-      <button id="unpark" class="wide" hidden onclick="act('unpark')">Unpark mount</button>
-      <button id="align" class="wide" hidden
-              onclick="if(confirm('The handset will slew to its alignment stars (another one each time a star cannot be solved). Is the scope clear to move anywhere above the horizon?')) act('align')">Align handset</button>
-      <button onclick="act('center')">Center target</button>
-      <button onclick="act('solve')">Solve here</button>
-      <button class="danger" onclick="act('abort')">Abort / stop mount</button>
-    </div>
-  </section>
+  <div class="tab" role="tabpanel" id="tab-control">
+    <section>
+      <div class="state" id="state">connecting…</div>
+      <div class="detail" id="detail"></div>
+      <dl>
+        <dt>Target</dt><dd id="target">–</dd>
+        <dt>Pointing</dt><dd id="pointing">–</dd>
+        <dt>Last solve</dt><dd id="last">–</dd>
+        <dt>Pier side</dt><dd id="pier">–</dd>
+        <dt>Offset</dt><dd id="offset">–</dd>
+        <dt>Boresight</dt><dd id="bore">–</dd>
+        <dt>Devices</dt><dd id="devices">–</dd>
+      </dl>
+    </section>
 
-  <section>
-    <h2>Move</h2>
+    <section>
+      <h2>Actions</h2>
+      <div class="buttons">
+        <button id="unpark" class="wide" hidden onclick="act('unpark')">Unpark mount</button>
+        <button id="align" class="wide" hidden
+                onclick="if(confirm('The handset will slew to its alignment stars (another one each time a star cannot be solved). Is the scope clear to move anywhere above the horizon?')) act('align')">Align handset</button>
+        <button onclick="act('center')">Center target</button>
+        <button onclick="act('solve')">Solve here</button>
+        <button class="danger" onclick="act('abort')">Abort / stop mount</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="tab" role="tabpanel" id="tab-goto" hidden>
+    <section>
+      <h2>Manual coordinates (J2000)</h2>
+      <div class="row">
+        <input id="ra" placeholder="RA  05:35:17" autocomplete="off">
+        <input id="dec" placeholder="Dec -05:23:28" autocomplete="off">
+      </div>
+      <div class="buttons">
+        <button onclick="act('goto', coords())">Goto + center</button>
+        <button onclick="act('calibrate', coords())">Calibrate on these</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="tab" role="tabpanel" id="tab-calibrate" hidden>
+    <section>
+      <h2>Calibrate guide scope</h2>
+      <ol>
+        <li>Go to a bright star from your star-chart app.</li>
+        <li>Center it in the <b>main</b> scope (eyepiece or camera) with the joystick
+          (the round button at the bottom right).</li>
+        <li>Press Calibrate (or Sync in the app). Do this once on each side of the meridian;
+          repeat only if the guide scope is remounted.</li>
+      </ol>
+      <div class="buttons">
+        <button onclick="act('calibrate')">Calibrate on target</button>
+        <button class="quiet" onclick="if(confirm('Forget the boresight calibration?')) act('clear-calibration')">Clear calibration</button>
+        <button class="quiet" onclick="act('clear-offsets')">Clear pointing offsets</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="tab" role="tabpanel" id="tab-camera" hidden>
+    <section>
+      <h2>Guide camera</h2>
+      <img id="preview" alt="Last guide frame with boresight cross and target circle">
+      <div id="nopreview" class="detail">No frame yet.</div>
+      <div class="detail" id="frame"></div>
+      <div class="row focusrow">
+        <label for="fexp">Focus exposure (s)</label>
+        <input id="fexp" type="number" inputmode="decimal" min="0.01" max="60" step="0.1" value="1">
+      </div>
+      <div class="buttons">
+        <button id="focusbtn" class="wide" aria-pressed="false" onclick="toggleFocus()">Start focus loop</button>
+      </div>
+      <p class="hint">Turn the guide-scope focuser until HFR is as low as it goes. The inset shows one star enlarged.
+        Ekos guiding must be off (same camera).</p>
+    </section>
+  </div>
+
+  <div class="tab" role="tabpanel" id="tab-log" hidden>
+    <section>
+      <h2>Log</h2>
+      <div id="log"></div>
+    </section>
+  </div>
+</main>
+
+<div id="joy" hidden>
+  <div role="dialog" aria-label="Joystick">
+    <h2>Move <button id="joyclose" class="quiet" onclick="toggleJoy(false)">Close</button></h2>
     <div id="pad">
       <span class="lbl" id="lblU">N</span><span class="lbl" id="lblD">S</span>
       <span class="lbl" id="lblL">E</span><span class="lbl" id="lblR">W</span>
@@ -104,57 +207,24 @@
     </div>
     <p class="hint">Put your thumb anywhere on the pad and drag: further = faster. Let go to stop.
       Flip the directions to match what you see in the eyepiece.</p>
-  </section>
+  </div>
+</div>
 
-  <section>
-    <h2>Calibrate guide scope</h2>
-    <ol>
-      <li>Go to a bright star from your star-chart app.</li>
-      <li>Center it in the <b>main</b> scope (eyepiece or camera) with the arrow buttons.</li>
-      <li>Press Calibrate (or Sync in the app). Do this once on each side of the meridian;
-        repeat only if the guide scope is remounted.</li>
-    </ol>
-    <div class="buttons">
-      <button onclick="act('calibrate')">Calibrate on target</button>
-      <button class="quiet" onclick="if(confirm('Forget the boresight calibration?')) act('clear-calibration')">Clear calibration</button>
-      <button class="quiet" onclick="act('clear-offsets')">Clear pointing offsets</button>
-    </div>
-  </section>
+<button id="joybtn" aria-label="Joystick" aria-controls="joy" aria-expanded="false" onclick="toggleJoy()">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>
+  </svg>
+</button>
 
-  <section>
-    <h2>Manual coordinates (J2000)</h2>
-    <div class="row">
-      <input id="ra" placeholder="RA  05:35:17" autocomplete="off">
-      <input id="dec" placeholder="Dec -05:23:28" autocomplete="off">
-    </div>
-    <div class="buttons">
-      <button onclick="act('goto', coords())">Goto + center</button>
-      <button onclick="act('calibrate', coords())">Calibrate on these</button>
-    </div>
-  </section>
-
-  <section>
-    <h2>Guide camera</h2>
-    <img id="preview" alt="Last guide frame with boresight cross and target circle">
-    <div id="nopreview" class="detail">No frame yet.</div>
-    <div class="detail" id="frame"></div>
-    <div class="row focusrow">
-      <label for="fexp">Focus exposure (s)</label>
-      <input id="fexp" type="number" inputmode="decimal" min="0.01" max="60" step="0.1" value="1">
-    </div>
-    <div class="buttons">
-      <button onclick="act('focus', { exposure_s: $('fexp').value })">Start focus loop</button>
-      <button onclick="act('stop')">Stop</button>
-    </div>
-    <p class="hint">Turn the guide-scope focuser until HFR is as low as it goes. The inset shows one star enlarged.
-      Stop doesn't move the mount, and Ekos guiding must be off (same camera).</p>
-  </section>
-
-  <section>
-    <h2>Log</h2>
-    <div id="log"></div>
-  </section>
-</main>
+<div id="bar">
+  <div>
+    <button id="barinfo" title="Show the log" onclick="showTab('log')">
+      <span id="barstate">connecting…</span>
+      <span id="barmsg"></span>
+    </button>
+    <button id="barstop" onclick="act('abort')">Stop</button>
+  </div>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 let lastFrameTime = 0;
@@ -167,17 +237,37 @@ async function act(name, body) {
     const j = await r.json();
     if (!j.ok && j.error) alert(j.error);
   } catch (e) { alert('Request failed: ' + e); }
-  refresh();
+  await refresh();
 }
 
+// ---------------------------------------------------------------- tabs
+const TABS = [...document.querySelectorAll('nav [data-tab]')].map(b => b.dataset.tab);
+function showTab(name) {
+  if (!TABS.includes(name)) name = TABS[0];
+  for (const t of TABS) $('tab-' + t).hidden = t !== name;
+  for (const b of document.querySelectorAll('nav [data-tab]'))
+    b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
+  if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
+}
+for (const b of document.querySelectorAll('nav [data-tab]')) b.onclick = () => showTab(b.dataset.tab);
+window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
+showTab(location.hash.slice(1));
+
+// ---------------------------------------------------------------- status
 const pos = p => p ? `${p.ra_str}  ${p.dec_str}` : '–';
 
 async function refresh() {
   let s;
   try { s = await (await fetch('/api/status')).json(); }
-  catch (e) { $('state').textContent = 'offline'; $('detail').textContent = String(e); return; }
-  $('state').textContent = s.state + (s.busy ? ' …' : '');
+  catch (e) {
+    $('state').textContent = $('barstate').textContent = 'offline';
+    $('detail').textContent = $('barmsg').textContent = String(e);
+    return;
+  }
+  const state = s.state + (s.busy ? ' …' : '');
+  $('state').textContent = state;
   focusing = s.state === 'focusing' && s.busy;
+  showFocus();
   $('detail').textContent = s.detail || '';
   $('target').textContent = s.target ? `${pos(s.target)}${s.target.label ? '  (' + s.target.label + ')' : ''}` : '–';
   $('pointing').innerHTML = s.position_unset
@@ -206,8 +296,14 @@ async function refresh() {
   $('align').hidden = !s.can_align;
   $('align').textContent = `Align handset (${s.align_method || 'Easy'})`;
   fillRates(s.slew_rates || []);
-  $('log').textContent = (s.events || []).slice().reverse()
+  const events = s.events || [];
+  $('log').textContent = events.slice().reverse()
     .map(e => new Date(e.t * 1000).toLocaleTimeString() + '  ' + e.msg).join('\n');
+  // Bottom status line: the state (and why the mount can't be used, if it can't), and the newest log line.
+  $('barstate').textContent = state
+    + (!i.connected ? ' – INDI not connected' : s.parked ? ' – mount parked' : s.position_unset ? ' – no position' : '');
+  const latest = events[events.length - 1];
+  $('barmsg').textContent = latest ? new Date(latest.t * 1000).toLocaleTimeString() + '  ' + latest.msg : '';
   const F = s.frame;
   if (!s.preview) $('nopreview').textContent = 'No preview: install numpy and Pillow on the StellarMate (see README).';
   $('frame').textContent = F ? [
@@ -230,6 +326,14 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('bs.' + k); return v === null ? d : v; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('bs.' + k, v); } catch (e) {} },
 };
+function toggleJoy(open) {
+  open = open === undefined ? $('joy').hidden : open;
+  if (!open) jogEnd();            // closing the panel mid-drag stops the mount
+  $('joy').hidden = !open;
+  $('joybtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('joy').hidden) toggleJoy(false); });
+
 let rateList = '';
 function fillRates(rates) {
   if (rates.join() === rateList) return;
@@ -309,8 +413,25 @@ pad.addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('visibilitychange', () => { if (document.hidden) jogEnd(); });
 window.addEventListener('blur', () => jogEnd());
 
-// Poll faster while the focus loop runs, so each new frame shows up promptly.
+// ---------------------------------------------------------------- focus loop
+// One button: it starts the loop, and while the loop runs it's lit and stops it.
 let focusing = false;
+function showFocus() {
+  const b = $('focusbtn');
+  b.setAttribute('aria-pressed', focusing ? 'true' : 'false');
+  b.textContent = focusing ? 'Focus loop running – tap to stop' : 'Start focus loop';
+}
+let focusSending = false;   // ignore a second tap until the first one's answer is in
+async function toggleFocus() {
+  if (focusSending) return;
+  focusSending = true;
+  try {
+    if (focusing) await act('stop');
+    else await act('focus', { exposure_s: $('fexp').value });
+  } finally { focusSending = false; }
+}
+
+// Poll faster while the focus loop runs, so each new frame shows up promptly.
 async function poll() {
   await refresh();
   setTimeout(poll, focusing ? 500 : 1500);
