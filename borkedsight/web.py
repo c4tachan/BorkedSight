@@ -205,7 +205,7 @@ class WebServer:
         engine = self.sky_dir is not None and all((self.sky_dir / f).is_file() for f in ENGINE_FILES)
         return {"engine": engine,
                 "skydata": engine and (self.sky_dir / "skydata").is_dir(),
-                "fov_circles_arcmin": cfg.get("fov_circles_arcmin") or [],
+                **scope_overlay(self.ctl.cfg),
                 "guide_fov": bool(cfg.get("guide_fov", True)),
                 "min_altitude_deg": self.ctl.cfg["mount"].get("min_altitude_deg")}
 
@@ -262,6 +262,27 @@ class WebServer:
 
 SETTINGS_ACTIONS = ("config", "profile-save", "profile-load", "profile-activate",
                     "profile-delete", "restart")
+
+
+def scope_overlay(cfg: dict) -> dict:
+    """The planetarium's cross and circles around the main scope, from the settings.
+
+    An eyepiece's true field = its apparent field x its focal length / the scope's focal
+    length (so without the scope's focal length, eyepieces draw nothing).
+    """
+    circles = []
+    scope_fl = (cfg.get("main_scope") or {}).get("focal_length_mm")
+    if scope_fl:
+        for e in (cfg.get("main_scope") or {}).get("eyepieces") or []:
+            fov = e["afov_deg"] * e["focal_length_mm"] / scope_fl * 60
+            mag = scope_fl / e["focal_length_mm"]
+            name = e.get("name") or f'{e["focal_length_mm"]:g} mm'
+            circles.append({"diameter_arcmin": round(fov, 2), "label": f"{name} ({mag:.0f}x)"})
+    pcfg = cfg.get("planetarium") or {}
+    for d in pcfg.get("fov_circles_arcmin") or []:
+        circles.append({"diameter_arcmin": d, "label": f"{d:g}′"})
+    cross = pcfg.get("crosshair_arcmin") or max((c["diameter_arcmin"] for c in circles), default=30)
+    return {"circles": circles, "crosshair_arcmin": cross}
 
 
 def _coords(args: dict) -> tuple[float, float]:

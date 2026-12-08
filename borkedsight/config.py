@@ -43,6 +43,12 @@ DEFAULTS: dict = {
         "align_prompt_s": 3.0,      # no slew or ENTER for this long before a prompt on the screen is answered
         "align_timeout_s": 600,
     },
+    # The main (visual) scope, for the planetarium's cross and field circles. Each eyepiece's
+    # true field is its apparent field x its focal length / the scope's focal length.
+    "main_scope": {
+        "focal_length_mm": None,
+        "eyepieces": [],            # e.g. [{"name": "25 mm Plossl", "focal_length_mm": 25, "afov_deg": 52}]
+    },
     "camera": {
         "device": "SV905",          # substring of the INDI device name
         "exposure_s": 2.0,
@@ -123,7 +129,8 @@ DEFAULTS: dict = {
     # The planetarium page (/sky): Stellarium Web Engine, installed separately (see README).
     "planetarium": {
         "dir": None,                # the engine and its sky data; None: <data_dir>/planetarium
-        "fov_circles_arcmin": [30],  # circles around the main scope's cross, e.g. eyepiece fields
+        "fov_circles_arcmin": [],   # more circles around the cross (diameters), besides the eyepieces'
+        "crosshair_arcmin": None,   # the cross's size; None: the widest circle, or 30' without any
         "guide_fov": True,          # outline the guide camera's field (known after a solve)
     },
     "data_dir": "~/.local/share/borkedsight",
@@ -164,6 +171,7 @@ def _field(path, kind, label, hint="", *, choices=None, null=False, locked=False
 
 SECTIONS: list[tuple[str, str]] = [
     ("optics", "Guide scope"),
+    ("main_scope", "Main scope"),
     ("camera", "Guide camera"),
     ("mount", "Mount"),
     ("solver", "Plate solver"),
@@ -183,6 +191,13 @@ FIELDS: list[dict] = [
            "The guide scope's, not the main scope's. Needed for reliable solving.", null=True),
     _field("optics.pixel_size_um", "float", "Pixel size (µm)",
            "Normally read from the camera's FITS header; set it if the header has none.", null=True),
+
+    _field("main_scope.focal_length_mm", "float", "Main scope focal length (mm)",
+           "The telescope you look through. With the eyepieces below, the planetarium draws "
+           "each eyepiece's field around the scope's cross.", null=True),
+    _field("main_scope.eyepieces", "json", "Eyepieces",
+           'Each with its focal length and apparent field: [{"name": "25 mm", "focal_length_mm": 25, '
+           '"afov_deg": 52}, {"name": "10 mm", "focal_length_mm": 10, "afov_deg": 68}]'),
 
     _field("camera.device", "str", "Camera device", "Part of the guide camera's INDI device name"),
     _field("camera.exposure_s", "float", "Exposure (s)"),
@@ -294,8 +309,11 @@ FIELDS: list[dict] = [
     _field("display.brightness", "int", "Brightness (0-255)"),
     _field("display.rotate", "bool", "Rotate 180°"),
 
-    _field("planetarium.fov_circles_arcmin", "json", "Main scope field circles (′)",
-           "Diameters, drawn around the scope's cross: e.g. your eyepieces' true fields, [20, 52]"),
+    _field("planetarium.fov_circles_arcmin", "json", "More field circles (′)",
+           "Diameters in arcminutes, drawn around the scope's cross besides the eyepieces' fields, "
+           "e.g. a finder's: [300]"),
+    _field("planetarium.crosshair_arcmin", "float", "Cross size (′)",
+           "Empty: as wide as the widest circle (30′ without any)", null=True),
     _field("planetarium.guide_fov", "bool", "Show the guide camera's field",
            "Outlined after the first solve"),
     _field("planetarium.dir", "str", "Planetarium directory",
@@ -309,6 +327,7 @@ FIELDS: list[dict] = [
 # BorkedSight from starting or makes no sense.
 RANGES: dict[str, tuple[float, float]] = {
     "optics.focal_length_mm": (1, 10000), "optics.pixel_size_um": (0.1, 100),
+    "main_scope.focal_length_mm": (1, 30000), "planetarium.crosshair_arcmin": (0.1, 1200),
     "camera.exposure_s": (0.001, 3600), "camera.binning": (1, 8),
     "camera.timeout_margin_s": (0, 3600), "camera.retries": (0, 20),
     "mount.serial_baud": (300, 1000000), "mount.poll_interval_s": (0.1, 60),
@@ -429,6 +448,15 @@ def _check_json_shape(field: dict, value) -> None:
                 or not all(_is_number(value[k]) for k in ("lat", "lon")) \
                 or not -90 <= value["lat"] <= 90 or not -180 <= value["lon"] <= 360:
             raise ValueError(f'{label}: {{"lat": 45.0, "lon": -93.0}} (degrees, east positive)')
+    elif path == "main_scope.eyepieces":
+        ok = len(value) <= 20 and all(
+            isinstance(e, dict) and set(e) <= {"name", "focal_length_mm", "afov_deg"}
+            and _is_number(e.get("focal_length_mm")) and 0 < e["focal_length_mm"] <= 200
+            and _is_number(e.get("afov_deg")) and 0 < e["afov_deg"] <= 130
+            and isinstance(e.get("name", ""), str) for e in value)
+        if not ok:
+            raise ValueError(f'{label}: up to 20 like {{"name": "25 mm", "focal_length_mm": 25, '
+                             f'"afov_deg": 52}} (the name is optional)')
     elif path == "planetarium.fov_circles_arcmin":
         if len(value) > 8 or not all(_is_number(r) and 0 < r <= 1200 for r in value):
             raise ValueError(f"{label}: up to 8 diameters in arcminutes (0-1200), e.g. [20, 52]")

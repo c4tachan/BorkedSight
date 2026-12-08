@@ -421,8 +421,14 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
   scope: the same as Sync in a star-chart app, so it also calibrates unless
   `lx200.sync_calibrates` is off) and **Calibrate**. Each asks first. GoTo refuses when the Sun
   is less than 6° below the horizon or the object is below `mount.min_altitude_deg`.
-* A red cross shows where the main scope points, with circles for your eyepieces' fields,
-  and an orange box shows the guide camera's field (after the first solve).
+* A red cross shows where the main scope points, with a circle for each eyepiece's true
+  field (from the `main_scope` settings below), and an orange box shows the guide camera's
+  field (after the first solve).
+* The sky is drawn as seen from **the phone's location** when the browser gives it, which
+  it only does on the [HTTPS](#web-page-ports-and-https) page, after asking; otherwise from
+  the mount's site (or `standalone.site`). The page says which. It's only used for the
+  chart: nothing is sent to the mount.
+* **⚙** opens the settings page.
   **Scope** keeps the view on the telescope; **Stop** stops the mount.
 * **Motion** looks around by pointing the phone at the sky. It needs the
   [HTTPS](#web-page-ports-and-https) page; over http the button offers to switch.
@@ -446,9 +452,18 @@ The tarball is built by GitHub Actions ([planetarium.yml](.github/workflows/plan
 for each version tag, and on demand (Actions > Planetarium > Run workflow, which can also
 build another engine commit).
 
+The main scope's settings (Settings → Main scope) set up the field circles. Each eyepiece's
+true field is its apparent field × its focal length ÷ the telescope's focal length:
+
+| Key (in `main_scope`) | Meaning |
+|---|---|
+| `focal_length_mm` | The telescope you look through |
+| `eyepieces` | `[{"name": "25 mm", "focal_length_mm": 25, "afov_deg": 52}, ...]`: focal length and apparent field of each (the name is optional) |
+
 | Key (in `planetarium`) | Meaning |
 |---|---|
-| `fov_circles_arcmin` | Circle diameters around the scope's cross, e.g. your eyepieces' true fields: `[20, 52]` |
+| `fov_circles_arcmin` | More circles around the scope's cross besides the eyepieces' fields, as diameters in arcminutes, e.g. a finder's: `[300]` |
+| `crosshair_arcmin` | The cross's size; default as wide as the widest circle (30′ without any) |
 | `guide_fov` | Outline the guide camera's field, default on. On an alt-az mount it turns with field rotation until the next solve |
 | `dir` | Where the engine and sky data are, default `<data_dir>/planetarium` |
 

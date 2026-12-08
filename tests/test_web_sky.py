@@ -15,7 +15,7 @@ from unittest import mock
 
 from borkedsight import tls, web
 from borkedsight.config import FIELD_BY_PATH, check_value, load_config
-from borkedsight.web import WebServer
+from borkedsight.web import WebServer, scope_overlay
 
 
 class FakeMount:
@@ -70,7 +70,8 @@ class SkyServerTest(unittest.TestCase):
         self.assertIn(b"StelWebEngine", page)
         _, _, info = self.call("GET", "/api/sky")
         self.assertFalse(info["engine"])               # not installed yet: the page says how
-        self.assertEqual(info["fov_circles_arcmin"], [30])
+        self.assertEqual(info["circles"], [])            # nothing configured: just a 30' cross
+        self.assertEqual(info["crosshair_arcmin"], 30)
         self.install_engine()
         _, _, info = self.call("GET", "/api/sky")
         self.assertTrue(info["engine"])
@@ -108,6 +109,38 @@ class SkyServerTest(unittest.TestCase):
         self.ctl.mount.pos = None
         self.assertIn("not connected", self.call("POST", "/api/sync", {"ra": "1", "dec": "1"})[2]["error"])
         self.assertEqual(len(self.ctl.synced), 1)
+
+    def test_eyepiece_fields(self):
+        cfg = load_config(None)
+        cfg["main_scope"]["eyepieces"] = [{"name": "25 mm Plossl", "focal_length_mm": 25, "afov_deg": 52},
+                                          {"focal_length_mm": 10, "afov_deg": 68}]
+        # Without the scope's focal length, eyepieces can't be drawn.
+        self.assertEqual(scope_overlay(cfg), {"circles": [], "crosshair_arcmin": 30})
+        cfg["main_scope"]["focal_length_mm"] = 1250
+        cfg["planetarium"]["fov_circles_arcmin"] = [300]
+        o = scope_overlay(cfg)
+        # True field = apparent field x eyepiece / scope focal length: 52 x 25/1250 = 1.04 deg.
+        self.assertEqual(o["circles"], [
+            {"diameter_arcmin": 62.4, "label": "25 mm Plossl (50x)"},
+            {"diameter_arcmin": 32.64, "label": "10 mm (125x)"},
+            {"diameter_arcmin": 300, "label": "300′"}])
+        self.assertEqual(o["crosshair_arcmin"], 300)               # the widest circle
+        cfg["planetarium"]["crosshair_arcmin"] = 15
+        self.assertEqual(scope_overlay(cfg)["crosshair_arcmin"], 15)
+
+        self.ctl.cfg = cfg
+        _, _, info = self.call("GET", "/api/sky")
+        self.assertEqual(len(info["circles"]), 3)
+
+    def test_eyepieces_setting(self):
+        F = FIELD_BY_PATH["main_scope.eyepieces"]
+        good = '[{"name": "25 mm", "focal_length_mm": 25, "afov_deg": 52}, {"focal_length_mm": 9, "afov_deg": 82}]'
+        self.assertEqual(len(check_value(F, good)), 2)
+        for bad in ['[{"focal_length_mm": 25}]', '[{"focal_length_mm": 0, "afov_deg": 52}]',
+                    '[{"focal_length_mm": 25, "afov_deg": 52, "colour": "red"}]', '[25]',
+                    '[{"name": 5, "focal_length_mm": 25, "afov_deg": 52}]', "{}"]:
+            with self.assertRaises(ValueError, msg=bad):
+                check_value(F, bad)
 
     def test_fov_circles_setting(self):
         F = FIELD_BY_PATH["planetarium.fov_circles_arcmin"]

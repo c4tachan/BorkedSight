@@ -30,6 +30,7 @@
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
   #sel { display:none; }
   #sel .name { font-weight:600; color:var(--hi); }
+  #site { color:var(--dim); font-size:12px; }
   #sel .info, #scope { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
   .buttons { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:6px; }
   #state { font-size:13px; }
@@ -44,6 +45,7 @@
 
 <div class="bar" id="top">
   <a class="nav" href="/">◀ Control</a>
+  <a class="nav" href="/config" title="Settings: eyepieces, field circles, mount…">⚙</a>
   <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">
   <button id="night" class="quiet on" title="Red night view">Night</button>
   <button id="motion" class="quiet" title="Point the phone at the sky" hidden>Motion</button>
@@ -69,6 +71,7 @@
   <div class="panel">
     <div id="state">connecting…</div>
     <div id="scope"></div>
+    <div id="site" class="info"></div>
     <div class="buttons">
       <button id="follow" class="quiet">Scope</button>
       <button id="center" class="quiet">Center</button>
@@ -167,13 +170,37 @@ function ready(engine) {
   if (status) showStatus();
 }
 
-let siteKey = '';
+// Where the sky is seen from: this phone's location if the browser gives it (it only does
+// on https pages, after asking), else the mount's site (or standalone.site). Only the chart
+// uses it; nothing is sent to the mount.
+let deviceSite = null, siteKey = '';
+try { deviceSite = JSON.parse(localStorage.getItem('bs.site') || 'null'); } catch (e) {}
+function watchLocation() {
+  if (!window.isSecureContext || !navigator.geolocation) return;
+  const got = p => {
+    deviceSite = [p.coords.latitude, p.coords.longitude, p.coords.altitude || 0];
+    try { localStorage.setItem('bs.site', JSON.stringify(deviceSite)); } catch (e) {}
+    if (stel && status) setSite();
+  };
+  // Low accuracy is plenty for a sky chart, and quick; check again now and then.
+  navigator.geolocation.getCurrentPosition(got, () => {}, { enableHighAccuracy: false, maximumAge: 600000, timeout: 60000 });
+  setTimeout(watchLocation, 600000);
+}
+watchLocation();
+
 function setSite() {
-  const site = status.site;
+  let site = null, from = '';
+  if (deviceSite) { site = deviceSite; from = 'this phone'; }
+  else if (status.site) { site = status.site; from = 'the mount'; }
+  $('site').textContent = site
+    ? `Site: ${from}, ${site[0].toFixed(2)}° ${site[1].toFixed(2)}°`
+    : 'Site unknown: the horizon is wrong. ' + (window.isSecureContext
+      ? 'Allow this page to use your location.' : 'Open the https page to use this phone\'s location.');
   if (!site || site.join() === siteKey) return;
   siteKey = site.join();
   stel.observer.latitude = site[0] * D2R;
   stel.observer.longitude = site[1] * D2R;
+  if (site[2]) stel.observer.elevation = site[2];
 }
 
 // RA/Dec (degrees, ICRF/J2000) <-> the engine's unit vectors.
@@ -298,23 +325,28 @@ function deproject(ra0, dec0, east, north) {   // tangent-plane arcmin offsets -
 }
 const feature = (geometry, color, width) => ({ type: 'Feature', geometry,
   properties: { stroke: color, 'stroke-width': width || 1.5, 'stroke-opacity': 1, 'fill-opacity': 0 } });
+const label = (coords, text, color) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: coords },
+  properties: { title: text, 'text-anchor': 'bottom', 'text-size': 11, stroke: color, 'stroke-opacity': 0, 'fill-opacity': 0 } });
 
 function drawOverlay() {
   if (!overlay) return;
   const s = status, feats = [];
   const p = s.pointing_j2000 && !s.position_unset ? [s.pointing_j2000[0] * 15, s.pointing_j2000[1]] : null;
   if (p) {
-    const circles = info.fov_circles_arcmin || [];
-    const arm = Math.max(10, ...circles) * 0.75;
+    // From the settings: each eyepiece's true field (main scope focal length + eyepieces),
+    // extra circles, and the cross's size (main_scope.*, planetarium.*).
+    const circles = info.circles || [];
+    const arm = (info.crosshair_arcmin || 30) / 2;
     for (const [e, n] of [[1, 0], [0, 1]])
       feats.push(feature({ type: 'LineString', coordinates: [deproject(...p, -arm * e, -arm * n), deproject(...p, arm * e, arm * n)] }, '#ff3030'));
-    for (const d of circles) {
-      const ring = [];
+    for (const c of circles) {
+      const r = c.diameter_arcmin / 2, ring = [];
       for (let i = 0; i <= 64; i++) {
         const a = i / 64 * 2 * Math.PI;
-        ring.push(deproject(...p, d / 2 * Math.cos(a), d / 2 * Math.sin(a)));
+        ring.push(deproject(...p, r * Math.cos(a), r * Math.sin(a)));
       }
       feats.push(feature({ type: 'LineString', coordinates: ring }, '#ff3030'));
+      feats.push(label(deproject(...p, 0, r), c.label, '#ff3030'));   // on its north edge
     }
     if (info.guide_fov && s.guide_frame) {
       const ring = s.guide_frame.map(([e, n]) => deproject(...p, e, n));
