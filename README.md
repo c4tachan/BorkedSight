@@ -181,8 +181,9 @@ everything below already installed:
    manifest that points at it.
 2. Before ejecting the card, you can change the hotspot's name and password in
    `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
-3. Boot the Pi and open `http://10.42.0.1:8095/config` (the [settings page](#settings-page-and-profiles))
-   to set the camera, mount and guide scope focal length, or SSH in and edit
+3. Boot the Pi and open its [settings page](#settings-page-and-profiles), `http://<pi>:8095/config`
+   (`http://10.42.0.1:8095/config` on the Pi's own hotspot), to set the camera, mount and
+   guide scope focal length, or SSH in and edit
    `/opt/borkedsight/config.json`. Change the drivers in `/etc/default/borkedsight-indi`
    if needed, then `sudo systemctl restart indiserver borkedsight`.
 
@@ -343,7 +344,8 @@ under each setting; settings that differ from the default say what the default i
   restart** does both, and a banner offers a restart when the saved settings differ from the
   running ones. Restarting doesn't move the mount, and it's refused while a goto, centering,
   alignment, focus loop or joystick move is under way.
-* Only settings that differ from the defaults are added to the file, settings already in it
+* Values are checked before anything is saved (numbers must be in a sensible range, ports
+  1-65535). Only settings that differ from the defaults are added to the file, settings already in it
   stay, and anything the page doesn't know about is kept.
 * **Profiles** are whole saved configurations, so the box can move between telescopes:
   set the form up for one, type a name and **Save form as profile**. **Activate + restart**

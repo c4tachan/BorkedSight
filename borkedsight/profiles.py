@@ -13,6 +13,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 
 from .config import (DEFAULTS, FIELD_BY_PATH, FIELDS, SECTIONS, _merge, check_value, get_path,
@@ -73,6 +74,8 @@ class ConfigStore:
         self.path = Path(path) if path else None
         self.running = running                  # the configuration in use now
         self.profile_dir = Path(running["data_dir"]) / "profiles"
+        # Tells the page a restart has happened: a new process has a new one.
+        self.instance = f"{os.getpid()}-{time.time():.6f}"
 
     # ------------------------------------------------------------------ config file
     def read_file(self) -> dict:
@@ -223,6 +226,7 @@ class ConfigStore:
             error = f"can't read {self.path}: {e}"
             eff = copy.deepcopy(DEFAULTS)
         return {
+            "instance": self.instance,
             "path": str(self.path) if self.path else None,
             "writable": self.writable(),
             "error": error,

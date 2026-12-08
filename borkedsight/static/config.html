@@ -143,6 +143,7 @@ function control(f, v) {
     return `<textarea id="${id}" rows="${show(v).length > 40 ? 3 : 1}" spellcheck="false"${dis}>${esc(show(v))}</textarea>`;
   const num = f.kind === 'int' || f.kind === 'float';
   return `<input id="${id}" ${num ? `type="number" inputmode="decimal" step="${f.kind === 'int' ? 1 : 'any'}"` : 'type="text" autocomplete="off" spellcheck="false"'}`
+    + ('min' in f ? ` min="${f.min}" max="${f.max}"` : '')
     + ` value="${esc(show(v))}"${f.null ? ' placeholder="(none)"' : ''}${dis}>`;
 }
 
@@ -210,6 +211,7 @@ async function restart() {
 // The page is served by BorkedSight itself, so wait for it to come back.
 async function waitForRestart() {
   message('Restarting…');
+  const before = C.instance;   // the old process answers until it has shut down
   const port = C.values['web.port'];
   if (String(port) !== location.port && !(location.port === '' && port === 80)) {
     message(`Restarting… the page moves to port ${port}.`);
@@ -220,7 +222,8 @@ async function waitForRestart() {
   for (let i = 0; i < 30; i++) {
     try {
       const r = await fetch('/api/config');
-      if (r.ok) { C = await r.json(); renderForm(C.values); renderMeta(); message('Restarted with the saved settings.'); return; }
+      const j = r.ok ? await r.json() : null;
+      if (j && j.instance !== before) { C = j; renderForm(C.values); renderMeta(); message('Restarted with the saved settings.'); return; }
     } catch (e) {}
     await new Promise(r => setTimeout(r, 1000));
   }

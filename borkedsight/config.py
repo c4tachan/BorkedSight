@@ -172,7 +172,8 @@ FIELDS: list[dict] = [
     _field("camera.retries", "int", "Retries", "Exposures retried after a stuck or failed frame"),
     _field("camera.numbers", "json", "INDI number properties",
            'Set at connect, e.g. {"CCD_CONTROLS": {"Gain": 40}}'),
-    _field("camera.switches", "json", "INDI switch properties", "Set at connect, like the numbers"),
+    _field("camera.switches", "json", "INDI switch properties",
+           'Set at connect: the switch to turn on, e.g. {"CCD_VIDEO_FORMAT": "FORMAT_RAW16"}'),
 
     _field("mount.driver", "choice", "Mount connection",
            '"indi": an INDI telescope driver. "lx200-serial": a Meade Autostar/LX200 handset '
@@ -258,6 +259,27 @@ FIELDS: list[dict] = [
     _field("data_dir", "str", "Data directory", locked=True),
 ]
 
+# Allowed ranges (inclusive) of the number settings, so the page can't save one that stops
+# BorkedSight from starting or makes no sense.
+RANGES: dict[str, tuple[float, float]] = {
+    "optics.focal_length_mm": (1, 10000), "optics.pixel_size_um": (0.1, 100),
+    "camera.exposure_s": (0.001, 3600), "camera.binning": (1, 8),
+    "camera.timeout_margin_s": (0, 3600), "camera.retries": (0, 20),
+    "mount.serial_baud": (300, 1000000), "mount.poll_interval_s": (0.1, 60),
+    "mount.serial_gap_s": (0, 10), "mount.slew_timeout_s": (1, 7200), "mount.settle_s": (0, 600),
+    "mount.min_altitude_deg": (-90, 90), "mount.align_center_iterations": (0, 50),
+    "mount.align_prompt_s": (0, 600), "mount.align_timeout_s": (1, 7200),
+    "solver.downsample": (0, 8), "solver.timeout_s": (1, 3600),
+    "centering.tolerance_arcsec": (1, 36000), "centering.max_iterations": (0, 50),
+    "centering.retry_exposure_factor": (1, 20),
+    "focus.exposure_s": (0.001, 3600), "focus.max_minutes": (0.1, 1440),
+    "lx200.port": (1, 65535), "web.port": (1, 65535), "indi.port": (1, 65535),
+    "display.bus": (0, 99), "display.brightness": (0, 255),
+}
+for _f in FIELDS:
+    if _f["path"] in RANGES:
+        _f["min"], _f["max"] = RANGES[_f["path"]]
+
 FIELD_BY_PATH: dict[str, dict] = {f["path"]: f for f in FIELDS}
 
 
@@ -291,8 +313,16 @@ def check_value(field: dict, value):
         if not isinstance(value, str):
             raise ValueError(f"{label}: text expected")
         value = value.strip()
-        if not value and field["null"]:
-            return None
+        if not value:
+            if field["null"]:
+                return None
+            raise ValueError(f"{label}: a value is needed")
+        if field["path"] == "display.address":
+            try:
+                if not 0 <= int(value, 0) <= 0x7F:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f"{label}: an I2C address such as 0x3c") from None
         return value
     if kind == "bool":
         if not isinstance(value, bool):
@@ -310,7 +340,9 @@ def check_value(field: dict, value):
         if kind == "int":
             if value != int(value):
                 raise ValueError(f"{label}: a whole number expected")
-            return int(value)
+            value = int(value)
+        if "min" in field and not field["min"] <= value <= field["max"]:
+            raise ValueError(f"{label}: between {field['min']:g} and {field['max']:g}")
         return value
     if kind == "choice":
         if value not in field["choices"]:
@@ -328,5 +360,36 @@ def check_value(field: dict, value):
         want = type(default) if isinstance(default, (dict, list)) else (dict, list)
         if not isinstance(value, want):
             raise ValueError(f"{label}: {'a list' if want is list else 'an object'} expected")
+        _check_json_shape(field, value)
         return value
     raise ValueError(f"{label}: unknown kind {kind}")
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v \
+        and v not in (float("inf"), float("-inf"))
+
+
+def _check_json_shape(field: dict, value) -> None:
+    """The shapes the code using these settings expects."""
+    path, label = field["path"], field["label"]
+    if path == "solver.search_radius_deg":
+        if not value or not all(_is_number(r) and 0 < r <= 180 for r in value):
+            raise ValueError(f"{label}: a list of radii in degrees (0-180), e.g. [8, 30]")
+    elif path == "standalone.site":
+        if not isinstance(value, dict) or set(value) != {"lat", "lon"} \
+                or not all(_is_number(value[k]) for k in ("lat", "lon")) \
+                or not -90 <= value["lat"] <= 90 or not -180 <= value["lon"] <= 360:
+            raise ValueError(f'{label}: {{"lat": 45.0, "lon": -93.0}} (degrees, east positive)')
+    elif path == "camera.numbers":
+        for members in value.values():
+            if not isinstance(members, dict) or not all(_is_number(v) for v in members.values()):
+                raise ValueError(f'{label}: e.g. {{"CCD_CONTROLS": {{"Gain": 40}}}}')
+    elif path == "camera.switches":
+        for on in value.values():
+            ok = isinstance(on, str) \
+                or isinstance(on, list) and all(isinstance(v, str) for v in on) \
+                or isinstance(on, dict) and all(isinstance(v, bool) for v in on.values())
+            if not ok:
+                raise ValueError(f'{label}: each property gets the switch to turn on, a list of '
+                                 f'them, or {{"SWITCH": true, ...}}')

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,11 +47,26 @@ class SchemaTest(unittest.TestCase):
         self.assertIsNone(check_value(F["display.type"], None))
         self.assertEqual(check_value(F["camera.device"], "  ZWO  "), "ZWO")
         self.assertIsNone(check_value(F["standalone.gps_device"], " "))
+        self.assertEqual(check_value(F["standalone.site"], '{"lat": 45.5, "lon": -93}'),
+                         {"lat": 45.5, "lon": -93})
+        self.assertEqual(check_value(F["display.address"], "0x3d"), "0x3d")
+        for on in ['"A"', '["A", "B"]', '{"A": true, "B": false}']:
+            check_value(F["camera.switches"], '{"P": %s}' % on)
         for path, bad in [("camera.binning", "1.5"), ("camera.binning", "x"), ("camera.exposure_s", ""),
                           ("camera.exposure_s", True), ("camera.exposure_s", "nan"),
                           ("mount.type", "dob"), ("mount.sync_when_lost", "yes"),
                           ("camera.numbers", "[1]"), ("camera.numbers", "{bad"),
-                          ("solver.search_radius_deg", "{}"), ("camera.device", 5)]:
+                          ("solver.search_radius_deg", "{}"), ("camera.device", 5),
+                          ("camera.device", ""), ("indi.host", " "),
+                          ("web.port", 0), ("web.port", 70000), ("camera.binning", 0),
+                          ("camera.exposure_s", -1), ("display.brightness", 300),
+                          ("display.address", "zz"), ("display.address", "0x300"),
+                          ("solver.search_radius_deg", "[]"), ("solver.search_radius_deg", '["x"]'),
+                          ("standalone.site", "[45, -93]"), ("standalone.site", '{"lat": 45}'),
+                          ("standalone.site", '{"lat": 95, "lon": 0}'),
+                          ("camera.numbers", '{"CCD_CONTROLS": 40}'),
+                          ("camera.numbers", '{"CCD_CONTROLS": {"Gain": "x"}}'),
+                          ("camera.switches", '{"P": 1}')]:
             with self.assertRaises(ValueError, msg=f"{path}={bad!r}"):
                 check_value(F[path], bad)
 
@@ -187,8 +203,8 @@ class WebSettingsTest(unittest.TestCase):
 
     def call(self, method, path, body=None):
         async def go():
-            res = await self.web._route(method, path, json.dumps(body or {}).encode())
-            if (body or {}).get("restart") or path == "/api/restart":
+            res = await self.web._route(method, path, json.dumps({} if body is None else body).encode())
+            if isinstance(body, dict) and body.get("restart") or path == "/api/restart":
                 await asyncio.sleep(0.7)      # let a scheduled restart happen
             return res
         status, ctype, payload = asyncio.run(go())
@@ -224,6 +240,16 @@ class WebSettingsTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(self.restarts, 0)
 
+    def test_restart_is_seen_as_a_new_instance(self):
+        _, cfg = self.call("GET", "/api/config")
+        store = ConfigStore(str(self.path), load_config(str(self.path)))
+        self.assertNotEqual(store.describe()["instance"], cfg["instance"])
+
+    def test_body_must_be_an_object(self):
+        status, res = self.call("POST", "/api/config", [1])
+        self.assertEqual(status, 400)
+        self.assertFalse(res["ok"])
+
     def test_errors(self):
         status, res = self.call("POST", "/api/config", {"values": {"camera.binning": "x"}})
         self.assertEqual(status, 400)
@@ -244,6 +270,31 @@ class WebSettingsTest(unittest.TestCase):
         self.assertEqual(self.restarts, 1)
         status, res = self.call("POST", "/api/profile-delete", {"name": "Refractor"})
         self.assertEqual(res["config"]["profiles"], [])
+
+
+class MainRestartTest(unittest.TestCase):
+    """main() starts a fresh process, with the same arguments, when the page asks."""
+
+    def run_main(self, restart):
+        from borkedsight import __main__ as m
+
+        async def fake_run(cfg, path):
+            self.assertEqual(path, "cfg.json")
+            return restart
+        argv = ["/x/borkedsight/__main__.py", "-c", "cfg.json", "-v"]
+        with mock.patch.object(m, "run", fake_run), mock.patch.object(m, "load_config", lambda p: {}), \
+                mock.patch.object(m.sys, "argv", argv), mock.patch.object(m.os, "execv") as execv, \
+                mock.patch.object(m.logging, "basicConfig"), mock.patch.object(m.logging, "shutdown"):
+            m.main()
+        return execv
+
+    def test_restart_reexecs(self):
+        execv = self.run_main(True)
+        execv.assert_called_once_with(sys.executable,
+                                      [sys.executable, "-m", "borkedsight", "-c", "cfg.json", "-v"])
+
+    def test_plain_stop_does_not(self):
+        self.run_main(False).assert_not_called()
 
 
 if __name__ == "__main__":

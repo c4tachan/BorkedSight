@@ -85,6 +85,8 @@ class WebServer:
     async def _action(self, action: str, args: dict):
         err = None
         if action in SETTINGS_ACTIONS:
+            if not isinstance(args, dict):
+                return _json({"ok": False, "error": "bad request: a JSON object expected"}, 400)
             try:
                 return self._settings(action, args)
             except (ValueError, OSError) as e:
