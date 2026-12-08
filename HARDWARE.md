@@ -60,7 +60,7 @@ Colour and mono guide cameras both work.
 | Part | Problem |
 |---|---|
 | **Meade Autostar #494** (the basic handset sold with the DS-2000, ETX-60/70/80) | It has no serial port, so nothing can drive it. Replace it with a #497 Autostar. On the DS-2000 and ETX series the #497 plugs into the same HBX port |
-| **SVBONY SV905C2** | Wouldn't open with the SVBONY SDK 1.9.8 driver that `install-thirdparty.sh` builds against Debian's INDI 1.9.9 ("get camera pixel size failed"). Probably needs a newer SDK; untested with one |
+| **SVBONY SV905C2** | Wouldn't open with the SVBONY SDK 1.9.8 driver that `install-thirdparty.sh` builds against Debian's INDI 1.9.9 ("get camera pixel size failed"). Probably needs a newer SDK; the ready-made Pi image (INDI 2.2) has one, but that hasn't been tested yet |
 | **Debian's `astap-cli` package** (2024.05) | Failed to solve SV905C colour frames that current ASTAP builds solve. Use `install-thirdparty.sh` |
 | Handsets from other brands (such as the Bresser EXOS-2 GoTo) on a Meade mount | They can't drive Meade motors. Use a Meade handset |
 
@@ -70,6 +70,8 @@ Colour and mono guide cameras both work.
 * **Classic Meade LX200** handsets, with the Meade #507 cable
 * Other Raspberry Pi models (3, 4, 5) running Raspberry Pi OS Lite 64-bit
 * Astroberry and other INDI computers in place of StellarMate
+* **ZWO ASI, QHY and Player One** guide cameras, and the **Raspberry Pi camera** (with
+  `indi_libcamera_ccd`). Their INDI drivers are in the ready-made Pi image
 
 If you get BorkedSight working on other hardware, please open an issue or pull request
 to add it here.

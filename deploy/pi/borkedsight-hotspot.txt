@@ -1,0 +1,8 @@
+# BorkedSight hotspot: the Wi-Fi network the box makes when no known network is in range.
+#
+# To change it, remove the # at the start of a line below and edit the value, save this
+# file, and put the SD card back in the box. It takes effect at the next boot.
+# The password needs 8 to 63 characters. Default: network BorkedSight, password borkedsight.
+#
+#SSID=BorkedSight
+#PASSWORD=borkedsight

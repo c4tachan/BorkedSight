@@ -156,6 +156,34 @@ on its own: indiserver and BorkedSight start at boot, and with no Ekos around, B
 connects and unparks the mount itself. Location and time come from a GPS and/or the
 star-chart app.
 
+### Ready-made Raspberry Pi image
+
+Each [release](https://github.com/c4tachan/BorkedSight/releases) has a ready-to-flash
+image for 64-bit Raspberry Pis (Zero 2 W, 3, 4, 5). It's Raspberry Pi OS Lite with
+everything below already installed:
+
+* INDI 2.2 built from source, with drivers for EQMod mounts, Meade LX200/Autostar, GPSD,
+  and SVBONY, ZWO ASI, QHY, Player One and Raspberry Pi cameras. Only the SVBONY camera
+  has been tested with BorkedSight (see [HARDWARE.md](HARDWARE.md))
+* ASTAP with the D05 star database
+* BorkedSight in `/opt/borkedsight`, running as the `_borkedsight` system user, plus the
+  GPS, status screen and hotspot setup from `setup-pi.sh`
+
+1. Flash the `.img.xz` with [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
+   (Choose OS → Use custom). In its customisation settings, set a username and password,
+   turn on SSH, and add your home Wi-Fi.
+2. Before ejecting the card, you can change the hotspot's name and password in
+   `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
+3. Boot the Pi, SSH in, and edit `/opt/borkedsight/config.json` (with `sudo`): camera,
+   mount and `optics.focal_length_mm`. Change the drivers in `/etc/default/borkedsight-indi`
+   if needed, then `sudo systemctl restart indiserver borkedsight`.
+
+The image is built by GitHub Actions ([image.yml](.github/workflows/image.yml) and
+[deploy/image/build-image.sh](deploy/image/build-image.sh)). To build your own, fork the
+repository and run the "Raspberry Pi image" workflow.
+
+### Setting up a Pi yourself
+
 ```bash
 # from your PC, after flashing Pi OS Lite with SSH enabled
 git archive --format=tar HEAD | ssh pi-user@<pi>.local "mkdir -p ~/BorkedSight && tar -x -C ~/BorkedSight"
@@ -164,6 +192,8 @@ git archive --format=tar HEAD | ssh pi-user@<pi>.local "mkdir -p ~/BorkedSight &
 cd ~/BorkedSight
 sh deploy/pi/setup-pi.sh            # packages, GPS, services, hotspot (HOTSPOT_PSK=... to set its password)
 sh deploy/pi/install-thirdparty.sh  # current ASTAP, D05 star database, SVBONY camera driver
+# optional, instead of Debian's 2022 INDI (well over an hour on a Zero 2 W):
+# REPLACE_DEBIAN_INDI=1 sh deploy/pi/build-indi.sh
 nano config.json                    # created from deploy/pi/config.example.json
 sudo reboot
 ```
@@ -173,7 +203,8 @@ sudo reboot
   [Meade Autostar on a serial port](#meade-autostar-on-a-serial-port)).
 * **Wi-Fi:** at boot the Pi joins a known network if one is in range (home, for SSH and
   updates). Otherwise, after a minute, it starts the **BorkedSight** hotspot (default
-  password `borkedsight`). The Pi is then `10.42.0.1`: LX200 on port 4030, the web page on
+  password `borkedsight`; change it in `borkedsight-hotspot.txt` on the SD card's boot
+  partition). The Pi is then `10.42.0.1`: LX200 on port 4030, the web page on
   `http://10.42.0.1:8095/`.
 * **GPS:** a GPS module on the GPIO serial pins (`/dev/serial0`) or a USB GPS goes through
   gpsd. The mount follows the INDI GPSD driver for location and time, and chrony sets the
@@ -314,8 +345,9 @@ listen on every network interface. Anyone who can reach them can move the telesc
 That's normal for LX200 equipment, and fine on your own Wi-Fi or the box's hotspot, but:
 
 * **Never forward these ports to the internet** or open them on a public network.
-* **Change the hotspot password** on the standalone box. It defaults to `borkedsight`, so
-  run `setup-pi.sh` with your own `HOTSPOT_PSK=...`.
+* **Change the hotspot password** on the standalone box. It defaults to `borkedsight` on
+  every box. Set your own in `borkedsight-hotspot.txt` on the SD card's boot partition, or
+  run `setup-pi.sh` with `HOTSPOT_PSK=...`.
 * To limit a service to one interface, set `web.host` or `lx200.host` to that interface's
   address (`127.0.0.1` for the box itself only).
 

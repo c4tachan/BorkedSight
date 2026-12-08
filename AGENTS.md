@@ -37,7 +37,8 @@ root), then edit `config.json`:
 | Target | Command |
 |---|---|
 | Ubuntu 22.04+, Debian 12+, Linux Mint (a PC) | `sh deploy/linux/setup-linux.sh` (add `SKIP_INDISERVER=1` if KStars/Ekos already runs an indiserver) |
-| Raspberry Pi OS Lite 64-bit | `sh deploy/pi/setup-pi.sh`, then `sh deploy/pi/install-thirdparty.sh` |
+| Raspberry Pi (simplest) | Flash the ready-made image from the GitHub releases (see README.md). Nothing to run; just edit `/opt/borkedsight/config.json` |
+| Raspberry Pi OS Lite 64-bit | `sh deploy/pi/setup-pi.sh`, then `sh deploy/pi/install-thirdparty.sh` (optionally `REPLACE_DEBIAN_INDI=1 sh deploy/pi/build-indi.sh` first, for current INDI; over an hour on a Zero 2 W) |
 | StellarMate OS | No script. Follow "Install (example: StellarMate)" in README.md |
 
 The scripts use `sudo` and are safe to run again. Then:

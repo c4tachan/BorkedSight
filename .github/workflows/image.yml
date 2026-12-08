@@ -1,0 +1,64 @@
+name: Raspberry Pi image
+
+# Manual run (Actions tab > Raspberry Pi image > Run workflow): the image is a download on
+# the run's page for 14 days. A version tag (git tag v0.1.0 && git push origin v0.1.0):
+# the image is attached to a GitHub release for that tag.
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Raspberry Pi OS Lite arm64 .img.xz (blank: the latest)"
+        required: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write          # create the release on tag pushes
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm      # native 64-bit ARM: no emulation needed
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0           # tags, for the version file in the image
+
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -q parted e2fsprogs xz-utils
+
+      - name: Build the image
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+        run: |
+          name="borkedsight-$(git describe --tags --always)-pi-arm64"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          if [ -n "$BASE_URL" ]; then export BASE_URL; else unset BASE_URL; fi
+          sudo --preserve-env=BASE_URL sh deploy/image/build-image.sh "$name"
+
+      - name: Upload (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            ${{ env.NAME }}.img.xz
+            ${{ env.NAME }}.img.xz.sha256
+          compression-level: 0     # already xz-compressed
+          retention-days: 14
+
+      - name: Release (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(cat "$NAME.base-image.txt")
+          gh release create "$GITHUB_REF_NAME" "$NAME.img.xz" "$NAME.img.xz.sha256" \
+            --title "BorkedSight $GITHUB_REF_NAME" --notes "$(cat <<EOF
+          Ready-made Raspberry Pi image (64-bit; Pi Zero 2 W, 3, 4, 5), built from $base.
+
+          Flash \`$NAME.img.xz\` with Raspberry Pi Imager (Choose OS > Use custom). In Imager's
+          customisation settings, set a user, SSH and your home Wi-Fi. See "Ready-made Raspberry
+          Pi image" in the README for what's inside and how to configure it.
+          EOF
+          )"

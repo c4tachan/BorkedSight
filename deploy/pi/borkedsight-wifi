@@ -1,8 +1,33 @@
 #!/bin/sh
 # At boot: join a known Wi-Fi network if one is in range (home, for updates and SSH),
 # otherwise start the BorkedSight hotspot so a phone can connect in the field.
+# The hotspot's name and password can be changed in borkedsight-hotspot.txt on the SD
+# card's boot partition (editable from any PC).
 WAIT_S=${WAIT_S:-60}
 HOTSPOT=BorkedSight-Hotspot
+SETTINGS=/boot/firmware/borkedsight-hotspot.txt
+
+setting() {   # KEY: its value in $SETTINGS (Windows line endings and BOM tolerated;
+              # spaces around the value dropped, spaces inside it kept)
+    sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' "$SETTINGS" \
+        | sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" | sed 's/[[:space:]]*$//' | tail -1
+}
+if [ -r "$SETTINGS" ]; then
+    ssid=$(setting SSID)
+    psk=$(setting PASSWORD)
+    if [ -n "$ssid" ] && [ "$ssid" != "$(nmcli -t -g 802-11-wireless.ssid connection show "$HOTSPOT")" ]; then
+        echo "Hotspot name set to '$ssid' ($SETTINGS)"
+        nmcli connection modify "$HOTSPOT" 802-11-wireless.ssid "$ssid"
+    fi
+    if [ -n "$psk" ]; then
+        if [ "${#psk}" -lt 8 ] || [ "${#psk}" -gt 63 ]; then
+            echo "Ignoring the hotspot password in $SETTINGS: it needs 8 to 63 characters"
+        elif [ "$psk" != "$(nmcli -s -t -g 802-11-wireless-security.psk connection show "$HOTSPOT")" ]; then
+            echo "Hotspot password changed ($SETTINGS)"
+            nmcli connection modify "$HOTSPOT" 802-11-wireless-security.psk "$psk"
+        fi
+    fi
+fi
 
 i=0
 while [ "$i" -lt "$WAIT_S" ]; do
