@@ -51,7 +51,15 @@ echo "${base%.img.xz}" > base-image.txt
 
 say "Grow the root partition by $GROW_MB MB"
 truncate -s +"${GROW_MB}M" "$IMG"
+# parted makes up a new MBR disk ID when the boot code is empty, which would break the
+# root=PARTUUID= the image boots with (Raspberry Pi OS's own resize script guards
+# against the same). Put the original back if it changed.
+dd if="$IMG" of=mbr.orig bs=512 count=1 2>/dev/null
 parted -s "$IMG" resizepart 2 100%
+if ! dd if="$IMG" bs=512 count=1 2>/dev/null | cmp -s -n 4 -i 440:440 - mbr.orig; then
+    echo "parted changed the disk ID; restoring it"
+    dd if=mbr.orig of="$IMG" bs=1 skip=440 seek=440 count=4 conv=notrunc 2>/dev/null
+fi
 LOOP=$(losetup -fP --show "$IMG")
 e2fsck -pf "${LOOP}p2" || [ $? -le 1 ]      # 1: errors fixed
 resize2fs "${LOOP}p2"

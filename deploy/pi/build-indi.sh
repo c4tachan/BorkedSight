@@ -138,6 +138,7 @@ for d in $dirs; do
             # INDI 2.2.6 tests for libcamera's renamed PixelArrayArea property by
             # compiling *and linking* a test without libcamera, so the test always fails
             # and the build then uses the old name. Answer the test from the header.
+            # Reported: https://github.com/indilib/indi-3rdparty/issues/1437
             if grep -qs PixelArrayArea /usr/include/libcamera/libcamera/property_ids.h; then
                 build "indi-3rdparty/$d" -DHAVE_LIBCAMERA_PIXEL_ARRAY_AREA=ON
             else
