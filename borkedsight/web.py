@@ -13,12 +13,24 @@ log = logging.getLogger(__name__)
 
 PAGE = Path(__file__).with_name("static") / "index.html"
 CONFIG_PAGE = Path(__file__).with_name("static") / "config.html"
+SKY_PAGE = Path(__file__).with_name("static") / "sky.html"
+
+# The planetarium's files, by extension. Sky data tiles (.eph), "properties" files and the
+# rest are plain bytes to the engine; .gz files are unpacked by the engine itself, so they
+# must not be sent with Content-Encoding.
+SKY_TYPES = {".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json",
+             ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+             ".svg": "image/svg+xml", ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8",
+             ".dat": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8",
+             ".css": "text/css"}
+ENGINE_FILES = ("stellarium-web-engine.js", "stellarium-web-engine.wasm")
 
 
 class WebServer:
     def __init__(self, controller, indi, host: str, port: int, preview_path: Path,
-                 store=None, restart=None):
+                 store=None, restart=None, sky_dir: Path | None = None):
         self.ctl, self.indi, self.host, self.port = controller, indi, host, port
+        self.sky_dir = Path(sky_dir).expanduser() if sky_dir else None
         self.preview_path = Path(preview_path)
         self.store = store          # profiles.ConfigStore: the settings page
         self.restart = restart      # called to restart BorkedSight with the saved settings
@@ -36,7 +48,8 @@ class WebServer:
                        (ln.split(":", 1) for ln in lines[1:] if ":" in ln)}
             length = int(headers.get("content-length", 0) or 0)
             body = await reader.readexactly(length) if length else b""
-            status, ctype, payload = await self._route(method, target.split("?", 1)[0], body)
+            path = target.split("?", 1)[0]
+            status, ctype, payload = await self._route(method, path, body)
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError,
                 ConnectionError, ValueError):
             writer.close()
@@ -45,8 +58,11 @@ class WebServer:
             log.exception("web handler error")
             status, ctype, payload = 500, "application/json", json.dumps({"error": str(e)}).encode()
         reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 500: "Server Error"}.get(status, "")
+        # The planetarium's engine and sky data don't change while running: let the phone
+        # keep them, so the page opens quickly on the box's slow Wi-Fi.
+        cache = "max-age=86400" if status == 200 and path.startswith("/sky/") else "no-store"
         writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n"
-                     f"Content-Length: {len(payload)}\r\nCache-Control: no-store\r\n"
+                     f"Content-Length: {len(payload)}\r\nCache-Control: {cache}\r\n"
                      f"Connection: close\r\n\r\n".encode() + payload)
         try:
             await writer.drain()
@@ -60,6 +76,12 @@ class WebServer:
             return 200, "text/html; charset=utf-8", PAGE.read_bytes()
         if method == "GET" and path in ("/config", "/config.html"):
             return 200, "text/html; charset=utf-8", CONFIG_PAGE.read_bytes()
+        if method == "GET" and path in ("/sky", "/sky.html"):
+            return 200, "text/html; charset=utf-8", SKY_PAGE.read_bytes()
+        if method == "GET" and path.startswith("/sky/"):
+            return self._sky_file(path[5:])
+        if method == "GET" and path == "/api/sky":
+            return _json(self._sky_info())
         if method == "GET" and path == "/api/config":
             if self.store is None:
                 return 404, "text/plain", b"no settings store"
@@ -105,6 +127,8 @@ class WebServer:
             self.ctl.solve_here()
         elif action == "align":
             err = self.ctl.align(str(args.get("method") or "") or None)
+        elif action == "sync":
+            err = await self._sync(*_coords(args))
         elif action == "calibrate":
             ref = _coords(args) if args.get("ra") else None
             err = self.ctl.calibrate(ref, args.get("label", ""))
@@ -124,6 +148,41 @@ class WebServer:
             return 404, "text/plain", b"unknown action"
         return _json({"ok": err is None, "error": err}, 200 if err is None else 400)
 
+
+    async def _sync(self, ra: float, dec: float) -> str | None:
+        """The planetarium's Sync: what the app's Sync does (the main scope is centered on
+        ra, dec JNow), including the calibration solve unless lx200.sync_calibrates is off."""
+        pos = self.ctl.mount.position()
+        if pos is None or pos[0] is None:
+            return "Mount not connected"
+        if self.ctl.mount.position_unset():
+            return "the mount reports no position: align it, or press Solve here"
+        self.ctl.sync_to(ra, dec)
+        await self.ctl.app_sync(ra, dec)
+        return None
+
+    def _sky_info(self) -> dict:
+        """What the planetarium page needs besides /api/status."""
+        cfg = self.ctl.cfg.get("planetarium", {})
+        engine = self.sky_dir is not None and all((self.sky_dir / f).is_file() for f in ENGINE_FILES)
+        return {"engine": engine,
+                "skydata": engine and (self.sky_dir / "skydata").is_dir(),
+                "fov_circles_arcmin": cfg.get("fov_circles_arcmin") or [],
+                "guide_fov": bool(cfg.get("guide_fov", True)),
+                "min_altitude_deg": self.ctl.cfg["mount"].get("min_altitude_deg")}
+
+    def _sky_file(self, rel: str):
+        """A file of the planetarium (engine or sky data), never one outside its directory."""
+        if self.sky_dir is None or not rel or "\\" in rel or "\0" in rel:
+            return 404, "text/plain", b"not found"
+        root = self.sky_dir.resolve()
+        try:
+            f = (root / rel).resolve()
+        except (OSError, RuntimeError):
+            return 404, "text/plain", b"not found"
+        if root not in f.parents or not f.is_file():
+            return 404, "text/plain", b"not found"
+        return 200, SKY_TYPES.get(f.suffix.lower(), "application/octet-stream"), f.read_bytes()
 
     def _settings(self, action: str, args: dict):
         """The settings page's actions. None of them moves anything."""

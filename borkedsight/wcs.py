@@ -131,3 +131,21 @@ class TanWcs:
         dx = (self.cd22 * xi - self.cd12 * eta) / det
         dy = (-self.cd21 * xi + self.cd11 * eta) / det
         return self.crpix1 + dx, self.crpix2 + dy
+
+    def offsets_arcmin(self, points, center_px: tuple[float, float]) -> list[list[float]]:
+        """Where pixels lie on the sky relative to center_px: [east, north] arcminutes each,
+        in the tangent plane at center_px's sky position (so the shape can be drawn around
+        any pointing, e.g. the guide frame around where the main scope points)."""
+        ra0, dec0 = (math.radians(v) for v in self._deg(*self.pix_to_world(*center_px)))
+        out = []
+        for x, y in points:
+            ra, dec = (math.radians(v) for v in self._deg(*self.pix_to_world(x, y)))
+            cos_c = math.sin(dec0) * math.sin(dec) + math.cos(dec0) * math.cos(dec) * math.cos(ra - ra0)
+            xi = math.cos(dec) * math.sin(ra - ra0) / cos_c
+            eta = (math.cos(dec0) * math.sin(dec) - math.sin(dec0) * math.cos(dec) * math.cos(ra - ra0)) / cos_c
+            out.append([round(math.degrees(xi) * 60, 3), round(math.degrees(eta) * 60, 3)])
+        return out
+
+    @staticmethod
+    def _deg(ra_h: float, dec_deg: float) -> tuple[float, float]:
+        return ra_h * 15.0, dec_deg

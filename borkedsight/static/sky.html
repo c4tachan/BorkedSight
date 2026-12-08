@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>BorkedSight sky</title>
+<style>
+  /* Same night-vision palette as the control page. The sky itself is tinted red by a CSS
+     filter on the canvas (Night button), so stars and labels keep their brightness order. */
+  :root { --bg:#000; --panel:rgba(20,0,0,.88); --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif;
+               overflow:hidden; overscroll-behavior:none; }
+  #stel { position:fixed; inset:0; width:100%; height:100%; touch-action:none; display:block; }
+  body.night #stel { filter: grayscale(1) sepia(1) saturate(8) hue-rotate(-50deg) brightness(.75); }
+  .bar { position:fixed; left:0; right:0; display:flex; gap:6px; padding:8px; align-items:center; pointer-events:none; }
+  .bar > * { pointer-events:auto; }
+  #top { top:0; }
+  #bottom { bottom:0; flex-direction:column; align-items:stretch; }
+  a, button, input { font:inherit; }
+  a.nav { color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+          text-decoration:none; white-space:nowrap; }
+  input { flex:1; min-width:0; background:var(--panel); color:var(--fg); border:1px solid var(--dim); border-radius:8px; padding:8px 10px; }
+  button { background:var(--panel); color:var(--fg); border:1px solid var(--fg); border-radius:8px; padding:10px 8px;
+           font-weight:600; cursor:pointer; }
+  button:active, button.on { background:var(--line); }
+  button.quiet { border-color:var(--dim); color:var(--dim); font-weight:400; }
+  button.danger { border-color:var(--hi); color:var(--hi); }
+  button:disabled { opacity:.4; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  #sel { display:none; }
+  #sel .name { font-weight:600; color:var(--hi); }
+  #sel .info, #scope { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
+  .buttons { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:6px; }
+  #state { font-size:13px; }
+  #state b { color:var(--hi); }
+  .err { color:var(--hi); }
+  #missing { position:fixed; inset:60px 12px auto; display:none; }
+  #missing code { color:var(--hi); }
+</style>
+</head>
+<body class="night">
+<canvas id="stel"></canvas>
+
+<div class="bar" id="top">
+  <a class="nav" href="/">◀ Control</a>
+  <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">
+  <button id="night" class="quiet on" title="Red night view">Night</button>
+  <button id="motion" class="quiet" title="Point the phone at the sky" hidden>Motion</button>
+</div>
+
+<div class="panel" id="missing">
+  <b>The planetarium isn't installed on this box.</b>
+  <p>Run <code>sh tools/install-planetarium.sh</code> in the BorkedSight directory (it needs the
+    internet once), then reload this page. See "Planetarium" in README.md.</p>
+</div>
+
+<div class="bar" id="bottom">
+  <div class="panel" id="sel">
+    <div class="name" id="selname"></div>
+    <div class="info" id="selinfo"></div>
+    <div class="buttons">
+      <button id="goto">GoTo</button>
+      <button id="sync">Sync</button>
+      <button id="calib">Calibrate</button>
+      <button id="clear" class="quiet">✕</button>
+    </div>
+  </div>
+  <div class="panel">
+    <div id="state">connecting…</div>
+    <div id="scope"></div>
+    <div class="buttons">
+      <button id="follow" class="quiet">Scope</button>
+      <button id="center" class="quiet">Center</button>
+      <button id="solve" class="quiet">Solve</button>
+      <button id="abort" class="danger">Stop</button>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const D2R = Math.PI / 180, R2D = 180 / Math.PI;
+let stel = null, info = null, status = null, overlay = null, overlayKey = '', follow = false;
+
+// ------------------------------------------------------------------ server
+async function api(name, body) {
+  try {
+    const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
+    const j = await r.json();
+    if (!j.ok && j.error) alert(j.error);
+    return j;
+  } catch (e) { alert('Request failed: ' + e); return { ok: false }; }
+  finally { poll(true); }
+}
+
+let pollTimer = null;
+async function poll(once) {
+  clearTimeout(pollTimer);
+  try {
+    status = await (await fetch('/api/status')).json();
+    showStatus();
+  } catch (e) { $('state').innerHTML = '<span class="err">offline</span>'; }
+  pollTimer = setTimeout(poll, 1500);
+}
+
+function showStatus() {
+  const s = status;
+  $('state').innerHTML = `<b>${esc(s.state)}${s.busy ? ' …' : ''}</b> ${esc(s.detail || '')}`;
+  $('scope').textContent = s.position_unset ? 'mount reports no position: align it, or Solve'
+    : s.pointing ? `Scope ${s.pointing.ra_str} ${s.pointing.dec_str}` + (s.parked ? ' (parked)' : '') : 'mount not connected';
+  if (stel) {
+    setSite();
+    drawOverlay();
+    if (follow && s.pointing_j2000) lookAtRaDec(s.pointing_j2000[0] * 15, s.pointing_j2000[1], 0.5);
+  }
+}
+
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ------------------------------------------------------------------ engine
+async function start() {
+  info = await (await fetch('/api/sky')).json();
+  poll();
+  if (!info.engine) { $('missing').style.display = 'block'; return; }
+  const s = document.createElement('script');
+  s.src = '/sky/stellarium-web-engine.js';
+  s.onload = () => StelWebEngine({
+    wasmFile: location.origin + '/sky/stellarium-web-engine.wasm',
+    canvas: $('stel'),
+    translateFn: (domain, str) => str,
+    onReady: ready,
+  });
+  s.onerror = () => { $('missing').style.display = 'block'; };
+  document.head.appendChild(s);
+}
+
+function ready(engine) {
+  stel = engine;
+  // The engine needs absolute URLs. Everything comes from this box: no internet out here.
+  const base = location.origin + '/sky/skydata/';
+  const core = stel.core;
+  core.stars.addDataSource({ url: base + 'stars' });
+  core.skycultures.addDataSource({ url: base + 'skycultures/western', key: 'western' });
+  core.dsos.addDataSource({ url: base + 'dso' });
+  core.landscapes.addDataSource({ url: base + 'landscapes/guereins', key: 'guereins' });
+  core.milkyway.addDataSource({ url: base + 'surveys/milkyway' });
+  core.minor_planets.addDataSource({ url: base + 'mpcorb.dat', key: 'mpc_asteroids' });
+  core.planets.addDataSource({ url: base + 'surveys/sso/moon', key: 'moon' });
+  core.planets.addDataSource({ url: base + 'surveys/sso/sun', key: 'sun' });
+  core.planets.addDataSource({ url: base + 'surveys/sso/moon', key: 'default' });
+  core.comets.addDataSource({ url: base + 'CometEls.txt', key: 'mpc_comets' });
+  stel.setFont('regular', location.origin + '/sky/fonts/Roboto-Regular.ttf', 1.38).catch(() => {});
+  stel.setFont('bold', location.origin + '/sky/fonts/Roboto-Bold.ttf', 1.38).catch(() => {});
+
+  core.constellations.lines_visible = true;
+  core.constellations.labels_visible = true;
+  core.constellations.show_only_pointed = false;
+  core.atmosphere.visible = false;      // the sky is dark when you're using this
+  core.landscapes.fog_visible = false;
+  stel.observer.utc = stel.date2MJD(Date.now());
+  setInterval(() => { stel.observer.utc = stel.date2MJD(Date.now()); }, 10000);
+
+  overlay = stel.createLayer({ id: 'borkedsight', z: 60, visible: true });
+  stel.change((obj, attr) => { if (attr === 'selection') showSelection(); });
+  if (status) showStatus();
+}
+
+let siteKey = '';
+function setSite() {
+  const site = status.site;
+  if (!site || site.join() === siteKey) return;
+  siteKey = site.join();
+  stel.observer.latitude = site[0] * D2R;
+  stel.observer.longitude = site[1] * D2R;
+}
+
+// RA/Dec (degrees, ICRF/J2000) <-> the engine's unit vectors.
+const radecVec = (ra, dec) => stel.s2c(ra * D2R, dec * D2R).concat([0]);
+
+function lookAtRaDec(raDeg, decDeg, duration) {
+  const v = stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', radecVec(raDeg, decDeg));
+  stel.lookAt(v, duration);
+}
+
+// ------------------------------------------------------------------ selection
+function selected() {
+  const obj = stel && stel.core.selection;
+  if (!obj) return null;
+  const icrf = obj.getInfo('radec');
+  if (!icrf) return null;
+  const jnow = stel.c2s(stel.convertFrame(stel.observer, 'ICRF', 'JNOW', icrf));
+  const azalt = stel.c2s(stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', icrf));
+  const names = obj.designations ? obj.designations() : [];
+  return {
+    obj,
+    name: names.length ? stel.designationCleanup(names[0], 0) : 'selection',
+    ra_h: stel.anp(jnow[0]) * R2D / 15, dec: stel.anpm(jnow[1]) * R2D,   // JNow, for the mount
+    alt: stel.anpm(azalt[1]) * R2D,
+  };
+}
+
+function showSelection() {
+  const t = selected();
+  $('sel').style.display = t ? 'block' : 'none';
+  if (!t) return;
+  $('selname').textContent = t.name;
+  $('selinfo').textContent = `RA ${fmt(t.ra_h, 'h')}  Dec ${fmt(t.dec, '°')}  alt ${t.alt.toFixed(1)}° (JNow)`;
+}
+
+function fmt(v, unit) {
+  const sign = v < 0 ? '-' : '';
+  let a = Math.abs(v), d = Math.floor(a), m = Math.floor((a - d) * 60), s = Math.round(((a - d) * 60 - m) * 60);
+  if (s === 60) { s = 0; m += 1; } if (m === 60) { m = 0; d += 1; }
+  return `${sign}${d}${unit}${String(m).padStart(2, '0')}′${String(s).padStart(2, '0')}″`;
+}
+
+// The Sun, so a daytime or near-Sun slew is never one tap away (BorkedSight itself doesn't
+// avoid the Sun).
+function sunCheck(t) {
+  const sun = stel.getObj('NAME Sun');
+  if (!sun) return null;
+  const icrf = sun.getInfo('radec');
+  const alt = stel.anpm(stel.c2s(stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', icrf))[1]) * R2D;
+  if (alt > -6) return `The Sun is up (altitude ${alt.toFixed(0)}°). No slews in daylight.`;
+  return null;
+}
+
+function targetArgs(t) {
+  return { ra: t.ra_h.toFixed(6), dec: t.dec.toFixed(5), epoch: 'jnow', label: t.name };
+}
+
+$('goto').onclick = () => {
+  const t = selected();
+  if (!t) return;
+  const sun = sunCheck(t);
+  if (sun) { alert(sun); return; }
+  if (info.min_altitude_deg != null && t.alt < info.min_altitude_deg) {
+    alert(`${t.name} is at altitude ${t.alt.toFixed(1)}°, below the horizon limit.`); return;
+  }
+  if (confirm(`Slew to ${t.name}? Make sure the scope can swing freely.`)) api('goto', targetArgs(t));
+};
+$('sync').onclick = () => {
+  const t = selected();
+  if (t && confirm(`Is ${t.name} centered in the main scope? Sync tells BorkedSight it is.`))
+    api('sync', targetArgs(t));
+};
+$('calib').onclick = () => {
+  const t = selected();
+  if (t && confirm(`Calibrate the guide scope on ${t.name}? It must be centered in the main scope.`))
+    api('calibrate', targetArgs(t));
+};
+$('clear').onclick = () => { if (stel) stel.core.selection = 0; };
+$('center').onclick = () => api('center');
+$('solve').onclick = () => api('solve');
+$('abort').onclick = () => api('abort');
+$('follow').onclick = () => {
+  follow = !follow;
+  $('follow').classList.toggle('on', follow);
+  if (follow && status) showStatus();
+};
+$('night').onclick = () => $('night').classList.toggle('on', document.body.classList.toggle('night'));
+
+// ------------------------------------------------------------------ search
+// The engine finds anything it has loaded by its designation: "NAME Vega", "M 31",
+// "NGC 7000", "HIP 91262", "NAME Jupiter". No internet search service is used.
+function search(q) {
+  q = q.trim();
+  if (!q || !stel) return null;
+  const spaced = q.replace(/^([A-Za-z]+)\s*(\d)/, '$1 $2');     // M31 -> M 31
+  const tries = ['NAME ' + q, spaced, spaced.toUpperCase(), 'NAME ' + q[0].toUpperCase() + q.slice(1).toLowerCase()];
+  for (const t of tries) {
+    const o = stel.getObj(t);
+    if (o) return o;
+  }
+  return null;
+}
+$('q').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const o = search($('q').value);
+  if (!o) { alert(`"${$('q').value}" not found`); return; }
+  $('q').blur();
+  follow = false; $('follow').classList.remove('on');
+  stel.core.selection = o;
+  stel.pointAndLock(o, 1.0);
+});
+
+// ------------------------------------------------------------------ scope overlay
+// Drawn in RA/Dec (J2000) as GeoJSON: a cross where the main scope points, its field
+// circles, the guide camera's frame, and the target.
+function deproject(ra0, dec0, east, north) {   // tangent-plane arcmin offsets -> RA/Dec degrees
+  const xi = east / 60 * D2R, eta = north / 60 * D2R, a0 = ra0 * D2R, d0 = dec0 * D2R;
+  const den = Math.cos(d0) - eta * Math.sin(d0);
+  const ra = a0 + Math.atan2(xi, den);
+  const dec = Math.atan2(Math.sin(d0) + eta * Math.cos(d0), Math.hypot(xi, den));
+  return [((ra * R2D) % 360 + 360) % 360, dec * R2D];
+}
+const feature = (geometry, color, width) => ({ type: 'Feature', geometry,
+  properties: { stroke: color, 'stroke-width': width || 1.5, 'stroke-opacity': 1, 'fill-opacity': 0 } });
+
+function drawOverlay() {
+  if (!overlay) return;
+  const s = status, feats = [];
+  const p = s.pointing_j2000 && !s.position_unset ? [s.pointing_j2000[0] * 15, s.pointing_j2000[1]] : null;
+  if (p) {
+    const circles = info.fov_circles_arcmin || [];
+    const arm = Math.max(10, ...circles) * 0.75;
+    for (const [e, n] of [[1, 0], [0, 1]])
+      feats.push(feature({ type: 'LineString', coordinates: [deproject(...p, -arm * e, -arm * n), deproject(...p, arm * e, arm * n)] }, '#ff3030'));
+    for (const d of circles) {
+      const ring = [];
+      for (let i = 0; i <= 64; i++) {
+        const a = i / 64 * 2 * Math.PI;
+        ring.push(deproject(...p, d / 2 * Math.cos(a), d / 2 * Math.sin(a)));
+      }
+      feats.push(feature({ type: 'LineString', coordinates: ring }, '#ff3030'));
+    }
+    if (info.guide_fov && s.guide_frame) {
+      const ring = s.guide_frame.map(([e, n]) => deproject(...p, e, n));
+      feats.push(feature({ type: 'LineString', coordinates: ring.concat([ring[0]]) }, '#c06000', 1));
+    }
+  }
+  const key = JSON.stringify(feats);
+  if (key === overlayKey) return;
+  overlayKey = key;
+  if (overlay.bs) overlay.remove(overlay.bs);
+  overlay.bs = feats.length ? overlay.add('geojson', { data: { type: 'FeatureCollection', features: feats } }) : null;
+}
+
+// ------------------------------------------------------------------ motion
+// Point the phone at the sky to look around. Browsers only offer the compass and tilt to
+// secure (https) pages, so over plain http this button stays hidden.
+const motionOk = window.isSecureContext && 'DeviceOrientationEvent' in window;
+$('motion').hidden = !motionOk;
+let motion = false;
+function onOrient(e) {
+  if (!stel || !motion) return;
+  const heading = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute ? 360 - e.alpha : null);
+  if (heading == null || e.beta == null) return;
+  // Phone held up in portrait, looking through the screen: beta 90 = horizon.
+  const alt = (e.beta - 90) * D2R, az = heading * D2R;
+  const v = [Math.cos(alt) * Math.cos(az), Math.cos(alt) * Math.sin(az), Math.sin(alt)];   // OBSERVED: x north, y east, z up
+  stel.lookAt(v, 0.1);
+}
+$('motion').onclick = async () => {
+  motion = !motion;
+  $('motion').classList.toggle('on', motion);
+  if (motion && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try { if (await DeviceOrientationEvent.requestPermission() !== 'granted') motion = false; }
+    catch (e) { motion = false; }
+  }
+  if (motion) { follow = false; $('follow').classList.remove('on'); }
+  $('motion').classList.toggle('on', motion);
+};
+window.addEventListener('deviceorientationabsolute', onOrient);
+window.addEventListener('deviceorientation', e => { if (e.webkitCompassHeading != null) onOrient(e); });
+
+function resize() {
+  const c = $('stel'), r = window.devicePixelRatio || 1;
+  c.width = Math.round(c.clientWidth * r); c.height = Math.round(c.clientHeight * r);
+}
+window.addEventListener('resize', resize);
+resize();
+start();
+</script>
+</body>
+</html>

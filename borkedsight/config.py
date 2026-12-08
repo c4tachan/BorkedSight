@@ -111,6 +111,12 @@ DEFAULTS: dict = {
         "brightness": 40,           # 0-255; low values are kinder to dark-adapted eyes
         "rotate": False,            # turn the picture 180 degrees
     },
+    # The planetarium page (/sky): Stellarium Web Engine, installed separately (see README).
+    "planetarium": {
+        "dir": None,                # the engine and its sky data; None: <data_dir>/planetarium
+        "fov_circles_arcmin": [30],  # circles around the main scope's cross, e.g. eyepiece fields
+        "guide_fov": True,          # outline the guide camera's field (known after a solve)
+    },
     "data_dir": "~/.local/share/borkedsight",
 }
 
@@ -159,6 +165,7 @@ SECTIONS: list[tuple[str, str]] = [
     ("web", "Web page"),
     ("indi", "INDI server"),
     ("display", "Status screen"),
+    ("planetarium", "Planetarium"),
     ("", "Other"),
 ]
 
@@ -270,6 +277,14 @@ FIELDS: list[dict] = [
            "SPI only. Empty: the screen type's (Waveshare: 25)", null=True),
     _field("display.brightness", "int", "Brightness (0-255)"),
     _field("display.rotate", "bool", "Rotate 180°"),
+
+    _field("planetarium.fov_circles_arcmin", "json", "Main scope field circles (′)",
+           "Diameters, drawn around the scope's cross: e.g. your eyepieces' true fields, [20, 52]"),
+    _field("planetarium.guide_fov", "bool", "Show the guide camera's field",
+           "Outlined after the first solve"),
+    _field("planetarium.dir", "str", "Planetarium directory",
+           "Stellarium Web Engine and its sky data. Empty: <data directory>/planetarium",
+           null=True, locked=True),
 
     _field("data_dir", "str", "Data directory", locked=True),
 ]
@@ -397,6 +412,9 @@ def _check_json_shape(field: dict, value) -> None:
                 or not all(_is_number(value[k]) for k in ("lat", "lon")) \
                 or not -90 <= value["lat"] <= 90 or not -180 <= value["lon"] <= 360:
             raise ValueError(f'{label}: {{"lat": 45.0, "lon": -93.0}} (degrees, east positive)')
+    elif path == "planetarium.fov_circles_arcmin":
+        if len(value) > 8 or not all(_is_number(r) and 0 < r <= 1200 for r in value):
+            raise ValueError(f"{label}: up to 8 diameters in arcminutes (0-1200), e.g. [20, 52]")
     elif path == "camera.numbers":
         for members in value.values():
             if not isinstance(members, dict) or not all(_is_number(v) for v in members.values()):

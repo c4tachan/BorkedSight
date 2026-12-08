@@ -121,6 +121,7 @@ class Controller:
         self.target_label = ""
         self.offsets: dict[str, tuple[float, float]] = {}  # pier side -> (dRA h, dDec deg)
         self.last: dict | None = None
+        self.guide_frames: dict[str, list] = {}  # pier key -> guide frame corners around the boresight
         self.frame: dict | None = None     # last guide frame (solved or not): stats for the page
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
@@ -228,10 +229,23 @@ class Controller:
             "boresight": self._boresight_status(),
             "boresights": {k: asdict(v) for k, v in self.boresights.items()},
             "last": self.last,
+            "pointing_j2000": list(jnow_to_j2000(*rep)) if rep else None,
+            "site": self.site(),
+            "guide_frame": self.guide_frames.get(self.pier_key())
+                           or next(iter(self.guide_frames.values()), None),
             "frame": self.frame,
             "preview": self.previewer is not None,
             "events": list(self.events)[-40:],
         }
+
+    def site(self) -> list[float] | None:
+        """[latitude, east longitude] in degrees: the mount's, else standalone.site."""
+        site = self.mount.site()
+        if site is None:
+            fixed = self.cfg["standalone"].get("site")
+            if isinstance(fixed, dict) and "lat" in fixed and "lon" in fixed:
+                site = (float(fixed["lat"]), (float(fixed["lon"]) + 180.0) % 360.0 - 180.0)
+        return list(site) if site else None
 
     # ------------------------------------------------------------- commands
 
@@ -887,6 +901,15 @@ class Controller:
         return norm_hours(mount_pos[0] + dra), clamp_dec(mount_pos[1] + ddec)
 
     def _record(self, m: Measurement, target, err: float | None, iteration: int) -> None:
+        # The guide frame's corners on the sky around the main scope, for the planetarium.
+        # Its rotation holds on an equatorial mount until a meridian flip (kept per pier
+        # side); on an alt-az mount it turns with field rotation until the next solve.
+        try:
+            self.guide_frames[self.pier_key()] = m.wcs.offsets_arcmin(
+                [(0.5, 0.5), (m.width + 0.5, 0.5), (m.width + 0.5, m.height + 0.5), (0.5, m.height + 0.5)],
+                m.boresight_px)
+        except (ValueError, ZeroDivisionError):
+            pass
         self.last = {
             "time": time.time(),
             "iteration": iteration,

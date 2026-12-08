@@ -57,7 +57,8 @@ async def run(cfg: dict, config_path: str | None = None) -> bool:
         stop.set()
 
     await WebServer(ctl, indi, cfg["web"]["host"], int(cfg["web"]["port"]), preview_path,
-                    ConfigStore(config_path, cfg), request_restart).start()
+                    ConfigStore(config_path, cfg), request_restart,
+                    sky_dir=cfg["planetarium"].get("dir") or data_dir / "planetarium").start()
     if not PREVIEW_AVAILABLE:
         log.info("numpy/Pillow not installed: web preview disabled")
 
