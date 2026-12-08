@@ -35,7 +35,7 @@
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
   #sel { display:none; }
   #sel .name { font-weight:600; color:var(--hi); }
-  #site { color:var(--dim); font-size:12px; }
+  #site, #fovs { color:var(--dim); font-size:12px; }
   #sel .info, #scope { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
   .buttons { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:6px; }
   #state { font-size:13px; }
@@ -81,6 +81,7 @@
     <div id="state">connecting…</div>
     <div id="scope"></div>
     <div id="site" class="info"></div>
+    <div id="fovs" class="info"></div>
     <div class="buttons">
       <button id="follow" class="quiet">Scope</button>
       <button id="center" class="quiet">Center</button>
@@ -134,6 +135,11 @@ const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 // ------------------------------------------------------------------ engine
 async function start() {
   info = await (await fetch('/api/sky')).json();
+  // The circles around the scope's cross, largest first (the engine can't label them).
+  const circles = (info.circles || []).slice().sort((x, y) => y.diameter_arcmin - x.diameter_arcmin);
+  $('fovs').textContent = circles.length
+    ? 'Circles, outside in: ' + circles.map(c => `${c.label} ${Math.round(c.diameter_arcmin)}′`).join(' · ')
+    : 'No eyepieces set: add them under ⚙ Main scope';
   poll();
   if (!info.engine) { $('missing').style.display = 'block'; return; }
   const s = document.createElement('script');
@@ -346,8 +352,6 @@ function deproject(ra0, dec0, east, north) {   // tangent-plane arcmin offsets -
 }
 const feature = (geometry, color, width) => ({ type: 'Feature', geometry,
   properties: { stroke: color, 'stroke-width': width || 1.5, 'stroke-opacity': 1, 'fill-opacity': 0 } });
-const label = (coords, text, color) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: coords },
-  properties: { title: text, 'text-anchor': 'bottom', 'text-size': 11, stroke: color, 'stroke-opacity': 0, 'fill-opacity': 0 } });
 
 // Scope overlay colours. In night mode the canvas filter turns everything red anyway, so the
 // guide box differs by brightness; in normal mode by colour.
@@ -373,7 +377,6 @@ function drawOverlay() {
         ring.push(deproject(...p, r * Math.cos(a), r * Math.sin(a)));
       }
       feats.push(feature({ type: 'LineString', coordinates: ring }, col.scope));
-      feats.push(label(deproject(...p, 0, r), c.label, col.scope));   // on its north edge
     }
     if (info.guide_fov && s.guide_frame) {
       const ring = s.guide_frame.map(([e, n]) => deproject(...p, e, n));
