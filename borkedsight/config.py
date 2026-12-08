@@ -132,6 +132,10 @@ DEFAULTS: dict = {
         "fov_circles_arcmin": [],   # more circles around the cross (diameters), besides the eyepieces'
         "crosshair_arcmin": None,   # the cross's size; None: the widest circle, or 30' without any
         "guide_fov": True,          # outline the guide camera's field (known after a solve)
+        # Colour sky photos (the Digitized Sky Survey, as Stellarium Web shows them), from a copy
+        # on the box if tools/install-planetarium.sh made one, else from here when the phone
+        # has internet. None: only the copy on the box.
+        "dss_url": "https://data.stellarium.org/surveys/dss",
     },
     "data_dir": "~/.local/share/borkedsight",
 }
@@ -316,6 +320,10 @@ FIELDS: list[dict] = [
            "Empty: as wide as the widest circle (30′ without any)", null=True),
     _field("planetarium.guide_fov", "bool", "Show the guide camera's field",
            "Outlined after the first solve"),
+    _field("planetarium.dss_url", "str", "Online sky photos",
+           "Where phones with internet load the colour sky photos (DSS) from, when the box has "
+           "no copy of its own. Empty: only the box's copy. Each phone can turn the photos off "
+           "(Images button).", null=True),
     _field("planetarium.dir", "str", "Planetarium directory",
            "Stellarium Web Engine and its sky data. Empty: <data directory>/planetarium",
            null=True, locked=True),

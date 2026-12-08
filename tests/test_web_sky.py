@@ -77,6 +77,23 @@ class SkyServerTest(unittest.TestCase):
         self.assertTrue(info["engine"])
         self.assertTrue(info["skydata"])
 
+    def test_sky_photo_source(self):
+        self.install_engine()
+        # No copy on the box: the phone loads them online, or not at all.
+        self.assertEqual(self.call("GET", "/api/sky")[2]["dss"], "https://data.stellarium.org/surveys/dss")
+        self.ctl.cfg["planetarium"]["dss_url"] = None
+        self.assertIsNone(self.call("GET", "/api/sky")[2]["dss"])
+        self.ctl.cfg["planetarium"]["dss_url"] = "javascript:alert(1)"      # not a web address
+        self.assertIsNone(self.call("GET", "/api/sky")[2]["dss"])
+        # The install script's copy wins, served by the box.
+        dss = self.sky / "skydata" / "surveys" / "dss"
+        (dss / "Norder3" / "Dir0").mkdir(parents=True)
+        (dss / "properties").write_text("hips_order = 3\n")
+        (dss / "Norder3" / "Dir0" / "Npix5.webp").write_bytes(b"RIFF")
+        self.assertEqual(self.call("GET", "/api/sky")[2]["dss"], "/sky/skydata/surveys/dss")
+        self.assertEqual(self.call("GET", "/sky/skydata/surveys/dss/Norder3/Dir0/Npix5.webp")[:2],
+                         (200, "image/webp"))
+
     def test_serves_engine_files_with_their_types(self):
         self.install_engine()
         status, ctype, body = self.call("GET", "/sky/stellarium-web-engine.wasm")

@@ -206,8 +206,16 @@ class WebServer:
         return {"engine": engine,
                 "skydata": engine and (self.sky_dir / "skydata").is_dir(),
                 **scope_overlay(self.ctl.cfg),
+                "dss": self._dss_source(cfg),
                 "guide_fov": bool(cfg.get("guide_fov", True)),
                 "min_altitude_deg": self.ctl.cfg["mount"].get("min_altitude_deg")}
+
+    def _dss_source(self, cfg: dict) -> str | None:
+        """Where the page loads sky photos from: the box's copy, else online, else nowhere."""
+        if self.sky_dir is not None and (self.sky_dir / "skydata/surveys/dss/properties").is_file():
+            return "/sky/skydata/surveys/dss"
+        url = cfg.get("dss_url")
+        return url if isinstance(url, str) and url.startswith(("https://", "http://")) else None
 
     def _sky_file(self, rel: str):
         """A file of the planetarium (engine or sky data), never one outside its directory."""

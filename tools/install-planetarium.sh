@@ -14,6 +14,11 @@
 #
 #   TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh [DEST]
 #
+# It also downloads colour sky photos for the planetarium (the Digitized Sky Survey, from
+# Stellarium's copy) so they work at the scope without internet. DSS_ORDER says how detailed:
+# 3 about 12 MB (52"/pixel), 4 about 50 MB (26"), 5 about 200 MB (13"); 0 none. Default 4.
+# Phones with internet load finer detail online (planetarium.dss_url).
+#
 # Stellarium Web Engine is licensed under the GNU AGPL v3 (BorkedSight is MIT). It runs
 # unmodified, in the browser, as a separate program; its licence and the exact source it was
 # built from are installed next to it, in DEST/LICENSE-AGPL-3.0.txt and DEST/SOURCE.
@@ -24,6 +29,8 @@ SWE_COMMIT=${SWE_COMMIT:-e7ed3c82f3deefc22fc9ad830c0b03f18cfb7c10}   # tested wi
 EMSDK_IMAGE=${EMSDK_IMAGE:-emscripten/emsdk:1.39.17}                   # what the engine's Dockerfile uses
 DEST=${1:-$HOME/.local/share/borkedsight/planetarium}
 TARBALL=${TARBALL:-}
+DSS_ORDER=${DSS_ORDER:-4}
+DSS_URL=${DSS_URL:-https://data.stellarium.org/surveys/dss}
 
 if [ -z "$TARBALL" ]; then
     command -v docker >/dev/null || { echo "Docker is needed to build the engine (or set TARBALL=...)"; exit 1; }
@@ -61,5 +68,29 @@ tar -xzf "$TARBALL" -C "$DEST"
 for f in stellarium-web-engine.js stellarium-web-engine.wasm skydata/stars/properties; do
     [ -e "$DEST/$f" ] || { echo "Missing $DEST/$f: is $TARBALL a planetarium build?"; exit 1; }
 done
+# The sky photos are fetched here rather than shipped in the tarball: they're the Digitized
+# Sky Survey's (STScI/NASA, colored by CDS), not ours to redistribute.
+if [ "$DSS_ORDER" -ge 3 ] 2>/dev/null; then
+    dss="$DEST/skydata/surveys/dss"
+    echo "Downloading sky photos to level $DSS_ORDER (resumes if interrupted)..."
+    mkdir -p "$dss/Norder3"
+    if curl -fsS --retry 3 -o "$dss/properties.tmp" "$DSS_URL/properties" \
+       && curl -fsS --retry 3 -o "$dss/Norder3/Allsky.webp" "$DSS_URL/Norder3/Allsky.webp"; then
+        # Every tile from level 3 (the coarsest there is) down to DSS_ORDER, 8 at a time.
+        awk -v max="$DSS_ORDER" 'BEGIN { for (o = 3; o <= max; o++) { n = 12 * 4 ^ o
+            for (p = 0; p < n; p++) printf "Norder%d/Dir%d/Npix%d.webp\n", o, int(p / 10000) * 10000, p } }' |
+        while read -r t; do [ -s "$dss/$t" ] || echo "$t"; done |
+        xargs -P 8 -I{} sh -c 'mkdir -p "$(dirname "$1/$2")" && curl -fsS --retry 3 -o "$1/$2.tmp" "$3/$2" && mv "$1/$2.tmp" "$1/$2"' _ "$dss" {} "$DSS_URL" \
+            || echo "Some sky photo tiles failed to download: run this again to fetch the rest"
+        # Tell the engine how deep this copy goes, so it never asks the box for finer tiles.
+        sed -e "s/^hips_order .*/hips_order           = $DSS_ORDER/" -e '/^hips_service_url/d' \
+            "$dss/properties.tmp" > "$dss/properties" && rm -f "$dss/properties.tmp"
+        echo "Sky photos: $(du -sh "$dss" | cut -f1) in $dss"
+    else
+        rm -rf "$dss"
+        echo "Couldn't download the sky photos (no internet?): phones with internet still load them online"
+    fi
+fi
+
 echo "Installed the planetarium in $DEST. If that isn't <data_dir>/planetarium, set"
 echo "planetarium.dir in config.json, then restart BorkedSight and open http://<box>/sky"

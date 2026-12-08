@@ -428,6 +428,15 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
   it only does on the [HTTPS](#web-page-ports-and-https) page, after asking; otherwise from
   the mount's site (or `standalone.site`). The page says which. It's only used for the
   chart: nothing is sent to the mount.
+* **Sky photos:** zoom in on a nebula or galaxy and the real colour photo fades in (the
+  Digitized Sky Survey, STScI/NASA, colored by CDS), as on Stellarium Web. The install script
+  keeps a copy on the box, so they work at the scope; a phone with internet loads finer
+  detail online from `planetarium.dss_url`. **🖼** turns the photos and the Milky Way off
+  (each phone remembers).
+* **☀ / 🌙** switches between the normal view and red **night vision** (panels and sky red
+  and dimmed), remembered on each phone.
+* Search finds stars by name, planets, and Messier, NGC and IC objects anywhere in the sky
+  (not catalogue numbers such as HIP).
 * **⚙** opens the settings page.
   **Scope** keeps the view on the telescope; **Stop** stops the mount.
 * **Motion** looks around by pointing the phone at the sky. It needs the
@@ -446,7 +455,10 @@ Building needs Docker and the internet, and is too much for a Pi Zero. Instead, 
 `planetarium.tar.gz` from a [release](https://github.com/c4tachan/BorkedSight/releases) (or
 build it on a PC), copy it to the box, and there run
 `TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh <data_dir>/planetarium` as the
-user BorkedSight runs as. Until it's installed, the Sky page says how.
+user BorkedSight runs as. Until it's installed, the Sky page says how. The script also downloads the
+sky photos from Stellarium's server (about 50 MB; `DSS_ORDER=3` for 12 MB and less detail,
+`5` for 200 MB and more, `0` for none). They aren't in the tarball: they're the survey's, not
+ours to pass on. Run it again to finish an interrupted download.
 
 The tarball is built by GitHub Actions ([planetarium.yml](.github/workflows/planetarium.yml)):
 for each version tag, and on demand (Actions > Planetarium > Run workflow, which can also
@@ -465,6 +477,7 @@ true field is its apparent field × its focal length ÷ the telescope's focal le
 | `fov_circles_arcmin` | More circles around the scope's cross besides the eyepieces' fields, as diameters in arcminutes, e.g. a finder's: `[300]` |
 | `crosshair_arcmin` | The cross's size; default as wide as the widest circle (30′ without any) |
 | `guide_fov` | Outline the guide camera's field, default on. On an alt-az mount it turns with field rotation until the next solve |
+| `dss_url` | Where phones with internet load sky photos when the box has no copy, default Stellarium's. Empty: only the box's copy |
 | `dir` | Where the engine and sky data are, default `<data_dir>/planetarium` |
 
 ## Connect your star-chart app

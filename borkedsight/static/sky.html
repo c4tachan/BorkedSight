@@ -35,7 +35,7 @@
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
   #sel { display:none; }
   #sel .name { font-weight:600; color:var(--hi); }
-  #site, #fovs { color:var(--dim); font-size:12px; }
+  #site, #fovs, #credits { color:var(--dim); font-size:12px; }
   #sel .info, #scope { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
   .buttons { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:6px; }
   #state { font-size:13px; }
@@ -56,6 +56,7 @@
   <a class="nav" href="/config" title="Settings: eyepieces, field circles, mount…">⚙</a>
   <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">
   <button id="night" class="quiet" title="Switch between normal and red night-vision view">Night</button>
+  <button id="images" class="quiet" title="Sky photos and the Milky Way on or off">🖼</button>
   <button id="motion" class="quiet" title="Point the phone at the sky" hidden>Motion</button>
 </div>
 
@@ -82,6 +83,7 @@
     <div id="scope"></div>
     <div id="site" class="info"></div>
     <div id="fovs" class="info"></div>
+    <div id="credits" class="info"></div>
     <div class="buttons">
       <button id="follow" class="quiet">Scope</button>
       <button id="center" class="quiet">Center</button>
@@ -164,6 +166,13 @@ function ready(engine) {
   core.dsos.addDataSource({ url: base + 'dso' });
   core.landscapes.addDataSource({ url: base + 'landscapes/guereins', key: 'guereins' });
   core.milkyway.addDataSource({ url: base + 'surveys/milkyway' });
+  // Colour sky photos (DSS), faded in by the engine as you zoom: the box's copy, or online.
+  if (info.dss) {
+    core.dss.addDataSource({ url: info.dss.startsWith('/') ? location.origin + info.dss : info.dss });
+    $('credits').textContent = 'Sky photos: Digitized Sky Survey, STScI/NASA, colored by CDS'
+      + (info.dss.startsWith('/') ? '' : ' (online)');
+  }
+  showImages();
   core.minor_planets.addDataSource({ url: base + 'mpcorb.dat', key: 'mpc_asteroids' });
   core.planets.addDataSource({ url: base + 'surveys/sso/moon', key: 'moon' });
   core.planets.addDataSource({ url: base + 'surveys/sso/sun', key: 'sun' });
@@ -183,6 +192,30 @@ function ready(engine) {
   overlay = stel.createLayer({ id: 'borkedsight', z: 60, visible: true });
   stel.change((obj, attr) => { if (attr === 'selection') showSelection(); });
   if (status) showStatus();
+  preloadCatalogue();
+}
+
+// The engine only finds an object by name once the patch of sky it's in has been loaded,
+// so searching for M42 while looking north failed. Zooming all the way out for a moment
+// (about 0.3 s, with the sky hidden) loads the whole deep-sky catalogue.
+let preloading = null;
+function preloadCatalogue() {
+  if (preloading) return preloading;
+  const canvas = $('stel'), fov = stel.core.fov;
+  canvas.style.opacity = 0;
+  stel.core.fov = 2 * Math.PI;
+  preloading = new Promise(done => {
+    const t0 = Date.now();
+    const check = () => {
+      if ((stel.getObj('M 42') && stel.getObj('M 83') && stel.getObj('M 13')) || Date.now() - t0 > 4000) {
+        stel.core.fov = fov;
+        canvas.style.opacity = '';
+        done();
+      } else setTimeout(check, 100);
+    };
+    setTimeout(check, 100);
+  });
+  return preloading;
 }
 
 // Where the sky is seen from: this phone's location if the browser gives it (it only does
@@ -304,7 +337,8 @@ $('follow').onclick = () => {
 };
 function showMode() {
   const night = document.body.classList.contains('night');
-  $('night').textContent = night ? '🌙 Night' : '☀ Normal';
+  $('night').textContent = night ? '🌙' : '☀';
+  $('night').title = (night ? 'Night vision' : 'Normal view') + ': tap to switch';
   $('night').setAttribute('aria-pressed', String(night));
   overlayKey = '';                      // redraw the scope overlay in this mode's colours
   if (stel && status) drawOverlay();
@@ -315,6 +349,25 @@ $('night').onclick = () => {
   showMode();
 };
 showMode();
+
+// Background images: the sky photos and the Milky Way. On by default; each phone remembers.
+let images = true;
+try { images = localStorage.getItem('bs.skyimages') !== 'off'; } catch (e) {}
+function showImages() {
+  $('images').style.opacity = images ? '' : '.45';
+  $('images').title = 'Sky photos and Milky Way: ' + (images ? 'on' : 'off') + ' (tap to switch)';
+  $('images').setAttribute('aria-pressed', String(images));
+  $('images').classList.toggle('on', images);
+  if (!stel) return;
+  stel.core.dss.visible = images && !!info.dss;
+  stel.core.milkyway.visible = images;
+}
+$('images').onclick = () => {
+  images = !images;
+  try { localStorage.setItem('bs.skyimages', images ? 'on' : 'off'); } catch (e) {}
+  showImages();
+};
+showImages();
 
 // ------------------------------------------------------------------ search
 // The engine finds anything it has loaded by its designation: "NAME Vega", "M 31",
@@ -330,8 +383,9 @@ function search(q) {
   }
   return null;
 }
-$('q').addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
+$('q').addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || !stel) return;
+  await preloadCatalogue();
   const o = search($('q').value);
   if (!o) { alert(`"${$('q').value}" not found`); return; }
   $('q').blur();

@@ -40,6 +40,7 @@ jobs:
       - name: Build
         env:
           SWE_COMMIT: ${{ inputs.swe_commit }}
+          DSS_ORDER: 0             # sky photos are downloaded where it's installed, not shipped
         run: |
           if [ -z "$SWE_COMMIT" ]; then unset SWE_COMMIT; fi
           sh tools/install-planetarium.sh "$RUNNER_TEMP/planetarium"
