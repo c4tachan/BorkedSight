@@ -436,10 +436,15 @@ needed at the scope):
 sh tools/install-planetarium.sh            # builds it with Docker, into ~/.local/share/borkedsight/planetarium
 ```
 
-Building needs Docker and the internet, and is too much for a Pi Zero: build on a PC, copy the
-`planetarium.tar.gz` it leaves to the box, and there run
+Building needs Docker and the internet, and is too much for a Pi Zero. Instead, download
+`planetarium.tar.gz` from a [release](https://github.com/c4tachan/BorkedSight/releases) (or
+build it on a PC), copy it to the box, and there run
 `TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh <data_dir>/planetarium` as the
 user BorkedSight runs as. Until it's installed, the Sky page says how.
+
+The tarball is built by GitHub Actions ([planetarium.yml](.github/workflows/planetarium.yml)):
+for each version tag, and on demand (Actions > Planetarium > Run workflow, which can also
+build another engine commit).
 
 | Key (in `planetarium`) | Meaning |
 |---|---|
