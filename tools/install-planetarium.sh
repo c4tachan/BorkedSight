@@ -31,9 +31,13 @@ if [ -z "$TARBALL" ]; then
     trap 'rm -rf "$work"' EXIT
     git clone --quiet "$SWE_REPO" "$work/swe"
     git -C "$work/swe" checkout --quiet "$SWE_COMMIT"
-    # As the engine's own Dockerfile.jsbuild does: scons from apt, then "make js".
+    # As the engine's own Dockerfile.jsbuild does: scons from apt, then "make js". The image is
+    # Debian 10 (buster), whose packages have moved to archive.debian.org.
     docker run --rm -v "$work/swe:/src" -w /src "$EMSDK_IMAGE" bash -c \
-        "apt-get update -qq && apt-get install -y -qq scons >/dev/null \
+        "sed -i -e 's#deb.debian.org#archive.debian.org#; s#security.debian.org#archive.debian.org#' \
+                -e '/buster-updates/d' /etc/apt/sources.list \
+         && apt-get -o Acquire::Check-Valid-Until=false update -qq \
+         && apt-get install -y -qq scons >/dev/null \
          && source /emsdk/emsdk_env.sh && emscons scons -j4 mode=release \
          && chown -R $(id -u):$(id -g) /src"
     pkg="$work/pkg"
