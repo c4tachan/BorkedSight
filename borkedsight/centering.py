@@ -37,6 +37,7 @@ import asyncio
 import json
 import logging
 import math
+import random
 import time
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -124,7 +125,10 @@ class Controller:
         self.frame: dict | None = None     # last guide frame (solved or not): stats for the page
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
-        self.task_id = 0                  # number of the latest task started (web page: which one runs)
+        # Number of the latest task started (web page: which one runs). Each run starts from a
+        # random point, so a page left open across a restart can't name a task of the new run
+        # (the clock is no use: a Pi without RTC can come back earlier than it went down).
+        self.task_id = random.randrange(1, 2**40)
         self._focus_task_id = 0           # task_id of the latest focus loop
         self._goto_in_flight = False      # a goto sent by us that may not show as Busy yet
         self._last_motion = 0.0           # monotonic time of the last manual move / aborted slew

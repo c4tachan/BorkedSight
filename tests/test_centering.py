@@ -772,6 +772,13 @@ class CenteringTests(unittest.TestCase):
             self.assertEqual((ctl.state, ctl.detail), ("idle", "stopped"))
         asyncio.run(scenario())
 
+    def test_task_numbers_differ_between_runs(self):
+        # A page left open across a restart mustn't be able to stop a task of the new run.
+        a, b = self.make_controller(), self.make_controller()
+        self.assertNotEqual(a.task_id, b.task_id)
+        self.assertLess(max(a.task_id, b.task_id), 2**53)    # exact in JavaScript
+        self.assertIsNone(a.status()["focus_task"])
+
     def test_status_names_the_focus_loop_task_only_while_it_is_current(self):
         """A task replacing a running loop shows "focusing" until the loop has cleaned up; the
         status mustn't call it the focus loop then, or the page's Stop would cancel it."""
