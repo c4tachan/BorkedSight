@@ -125,6 +125,7 @@ class Controller:
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
         self.task_id = 0                  # number of the latest task started (web page: which one runs)
+        self._focus_task_id = 0           # task_id of the latest focus loop
         self._goto_in_flight = False      # a goto sent by us that may not show as Busy yet
         self._last_motion = 0.0           # monotonic time of the last manual move / aborted slew
         self._jog_dirs: dict[str, str] = {}   # web joystick: axis ("ns"/"we") -> direction moving
@@ -214,6 +215,9 @@ class Controller:
             "detail": self.detail,
             "busy": self.busy,
             "task": self.task_id,
+            # The focus loop's task number while the current task is one. Not from the state:
+            # a task that replaces a running loop shows "focusing" until the loop has cleaned up.
+            "focus_task": self.task_id if self.busy and self._focus_task_id == self.task_id else None,
             "mode": self.mode,
             "target": _fmt(self.target) | {"label": self.target_label} if self.target else None,
             "pointing": _fmt(rep) if rep else None,
@@ -298,6 +302,7 @@ class Controller:
         if not 0 < exp <= 60:      # also rejects NaN
             return "exposure must be more than 0 and at most 60 s"
         self._start(self._focus_loop(exp))
+        self._focus_task_id = self.task_id
         return None
 
     async def stop(self, task_id: int | None = None) -> None:

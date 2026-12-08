@@ -459,17 +459,15 @@ window.addEventListener('blur', () => jogEnd());
 
 // ---------------------------------------------------------------- focus loop
 // One button: it starts the loop, and while the loop runs it's lit and stops it.
-// The server numbers its tasks. A start's reply says which number the loop got, and the
-// button shows it running while that task is the current one, even before the status says
-// "focusing" (the server first lets the task it replaced clean up, up to 10 s). Stop names
-// the task the button shows, so it can't stop another task (a goto from the app, say) that
-// has replaced the loop meanwhile, even if the page hasn't heard about that yet.
-let focusTask = 0;     // the loop this page started: its task number, 0 = none
+// The server numbers its tasks, and the status names the focus loop's task while the current
+// task is one ("focus_task"), even before its state says "focusing" (the server first lets
+// the task it replaced clean up, up to 10 s). Stop names that task, so it can't stop another
+// task (a goto from the app, say) that has replaced the loop, even if the page hasn't heard
+// about it yet.
 let runningTask = 0;   // the focus loop the button shows running: its task number, 0 = none
 let focusing = false;
 function focusState(s) {
-  if (focusTask && (s.task > focusTask || (s.task === focusTask && !s.busy))) focusTask = 0;   // replaced / ended
-  runningTask = s.busy && (s.task === focusTask || s.state === 'focusing') ? s.task : 0;
+  runningTask = s.focus_task || 0;
   focusing = runningTask > 0;
   showFocus();
 }
@@ -488,14 +486,13 @@ async function toggleFocus() {
     if (focusing) {
       const task = runningTask;
       if (await act('stop', { task }, false)) {   // stop() waits for the loop to end
-        if (focusTask === task) focusTask = 0;
         runningTask = 0;
         focusing = false;
       }
     } else {
       const j = await act('focus', { exposure_s: $('fexp').value }, false);
-      if (j && j.task) {
-        focusTask = runningTask = j.task;
+      if (j && j.task) {   // shown running at once; the next status confirms it
+        runningTask = j.task;
         focusing = true;
       }
     }

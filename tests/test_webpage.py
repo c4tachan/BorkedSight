@@ -108,20 +108,20 @@ class ControlPageTest(unittest.TestCase):
         self.assertIn("act('focus'", body)
 
     def test_focus_button_follows_the_task_number_of_the_loop(self):
-        # The start's reply names the loop's task; the button shows it running while that task
-        # is current (the status can show the task it replaced for a while), and Stop names the
-        # task the button shows, so it can't stop a task that has replaced the loop.
+        # The status names the focus loop's task while the current task is one; the button
+        # shows exactly that (not the state, which can say "focusing" while a task that
+        # replaced the loop waits for its cleanup), and Stop names the task it shows.
         toggle = self._function("toggleFocus")
         self.assertIn("act('focus', { exposure_s: $('fexp').value }, false)", toggle)
-        self.assertIn("focusTask = runningTask = j.task", toggle)
-        self.assertIn("act('stop', { task }, false)", toggle)
+        self.assertIn("runningTask = j.task", toggle)       # shown running at once after a start
         self.assertIn("const task = runningTask", toggle)
+        self.assertIn("act('stop', { task }, false)", toggle)
         # The tap lock covers the start/stop request only, not the status refresh after it.
         self.assertLess(toggle.index("focusSending = false"), toggle.index("await refresh()"))
         self.assertEqual(toggle.count("await refresh()"), 1)
         state = self._function("focusState")
-        self.assertIn("s.task > focusTask || (s.task === focusTask && !s.busy)", state)   # replaced / ended
-        self.assertIn("s.task === focusTask || s.state === 'focusing'", state)
+        self.assertIn("runningTask = s.focus_task || 0", state)
+        self.assertNotIn("s.state", state)
         self.assertNotIn("performance.now()", toggle + state)   # no timers: the task number decides
 
     def test_tabs_are_one_tab_stop_with_arrow_keys(self):

@@ -772,6 +772,30 @@ class CenteringTests(unittest.TestCase):
             self.assertEqual((ctl.state, ctl.detail), ("idle", "stopped"))
         asyncio.run(scenario())
 
+    def test_status_names_the_focus_loop_task_only_while_it_is_current(self):
+        """A task replacing a running loop shows "focusing" until the loop has cleaned up; the
+        status mustn't call it the focus loop then, or the page's Stop would cancel it."""
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=1.0, abort_s=0.3))
+            self.assertIsNone(ctl.status()["focus_task"])
+            ctl.focus(0.5)
+            loop_task = ctl.task_id
+            self.assertEqual(ctl.status()["focus_task"], loop_task)   # before it even says "focusing"
+            while ("start", 0.5) not in self.camera.log:
+                await asyncio.sleep(0.01)
+            self.assertEqual((ctl.state, ctl.status()["focus_task"]), ("focusing", loop_task))
+            ctl.solve_here()                          # the loop's exposure now takes 0.3 s to abort
+            await asyncio.sleep(0.05)
+            st = ctl.status()
+            self.assertEqual((st["state"], st["busy"]), ("focusing", True))   # the cleanup window
+            self.assertEqual(st["task"], loop_task + 1)
+            self.assertIsNone(st["focus_task"])
+            await ctl.stop(loop_task)                 # what the page's button would send
+            self.assertTrue(ctl.busy)                 # the solve goes on
+            await ctl.stop()
+            self.assertIsNone(ctl.status()["focus_task"])
+        asyncio.run(scenario())
+
     def test_web_focus_reply_names_its_task_and_stop_passes_it_on(self):
         async def scenario():
             ctl = self.make_controller(FakePreviewer(), SimCamera(delay=1.0, abort_s=0.01))
