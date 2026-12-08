@@ -133,7 +133,18 @@ for d in $dirs; do
 done
 sudo ldconfig
 for d in $dirs; do
-    case $d in indi-*) build "indi-3rdparty/$d" ;; esac
+    case $d in
+        indi-libcamera)
+            # INDI 2.2.6 tests for libcamera's renamed PixelArrayArea property by
+            # compiling *and linking* a test without libcamera, so the test always fails
+            # and the build then uses the old name. Answer the test from the header.
+            if grep -qs PixelArrayArea /usr/include/libcamera/libcamera/property_ids.h; then
+                build "indi-3rdparty/$d" -DHAVE_LIBCAMERA_PIXEL_ARRAY_AREA=ON
+            else
+                build "indi-3rdparty/$d"
+            fi ;;
+        indi-*) build "indi-3rdparty/$d" ;;
+    esac
 done
 sudo ldconfig
 command -v udevadm >/dev/null && sudo udevadm control --reload-rules 2>/dev/null || true
