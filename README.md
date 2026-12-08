@@ -52,8 +52,9 @@ handset picks its own stars and slews to them. Before you start it:
 * **Make sure the scope can swing freely** in every direction. Check cables, the tripod
   legs, the pier and anything nearby. An Autostar can't tell when the tube hits something:
   its motors slip and it still reports reaching the target.
-* **Stay with the scope** while it's moving. To stop it, press **Abort / stop mount** on the
-  web page or Stop in your app, or switch off the mount's power.
+* **Stay with the scope** while it's moving. To stop it, press **Stop** at the bottom of the
+  web page (or **Abort / stop mount** on its Control tab), Stop in your app, or switch off
+  the mount's power.
 * **It doesn't avoid the Sun.** Never use it in daylight unless every optic, including the
   finder and guide scope, has a proper solar filter. A daytime slew can cross the Sun,
   which can blind you and damage the cameras.
@@ -116,6 +117,17 @@ to use astrometry.net with the index files StellarMate already has. That require
 2. `python3 -m borkedsight -c config.json` (add `-v` to see every LX200/INDI message).
 3. Open `http://<stellarmate-ip>:8095/` on the phone. On the StellarMate hotspot that's
    usually `10.250.250.1`.
+
+The page has tabs: **Control** (status, Center target, Solve here, Unpark, Align handset),
+**Goto** (manual coordinates), **Calibrate**, **Camera** (the guide-camera preview and focus
+loop) and **Log**. The current tab is kept in the address (`/#camera` and so on), so a
+bookmark or a reload opens it. Whichever tab is showing:
+
+* the bar at the bottom shows the state and the newest log line (tap it for the Log tab),
+  and its **Stop** button stops the mount, like Abort;
+* the round button at the bottom right opens the **joystick** over the page. Put your thumb
+  anywhere on the pad and drag: further is faster, and letting go stops. Closing the panel
+  also stops a move.
 
 To start automatically at boot:
 
@@ -410,10 +422,10 @@ That's normal for LX200 equipment, and fine on your own Wi-Fi or the box's hotsp
 ## Calibrate the boresight
 
 1. From your star-chart app, slew to a bright star.
-2. Center it in the **main** scope (eyepiece or camera) using the app's arrow buttons or the
-   hand pad.
+2. Center it in the **main** scope (eyepiece or camera) using the app's arrow buttons, the
+   web page's joystick or the hand pad.
 3. Press **Sync** in the app (with the star still selected), or **Calibrate on target** on
-   the web page.
+   the web page's Calibrate tab.
 
 Sync from the app updates the reported position immediately, then waits `mount.settle_s`,
 solves a guide frame and calibrates. Set `lx200.sync_calibrates` to `false` if you want the
