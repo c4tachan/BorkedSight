@@ -253,10 +253,21 @@ FIELDS: list[dict] = [
     _field("indi.host", "str", "Host"),
     _field("indi.port", "int", "Port"),
 
-    _field("display.type", "choice", "Screen", '"pioled": Adafruit PiOLED or a 128x32 SSD1306',
-           choices=[None, "pioled"]),
-    _field("display.bus", "int", "I2C bus"),
-    _field("display.address", "str", "I2C address"),
+    _field("display.type", "choice", "Screen",
+           '"pioled": Adafruit PiOLED; "ssd1306", "sh1106", "ssd1305": other 128-pixel-wide '
+           'OLEDs; "waveshare-2.23": the Waveshare 2.23" OLED HAT',
+           choices=[None, "pioled", "ssd1306", "sh1106", "ssd1305", "waveshare-2.23"]),
+    _field("display.height", "choice", "Height (pixels)", "Empty: what the screen type usually is",
+           choices=[None, 32, 64]),
+    _field("display.interface", "choice", "Interface", "Empty: what the screen type usually uses",
+           choices=[None, "i2c", "spi"]),
+    _field("display.bus", "int", "I2C bus", "I2C only"),
+    _field("display.address", "str", "I2C address", "I2C only"),
+    _field("display.spi_device", "str", "SPI device", "SPI only"),
+    _field("display.dc_gpio", "int", "Data/command GPIO (BCM)",
+           "SPI only. Empty: the screen type's (Waveshare: 24)", null=True),
+    _field("display.reset_gpio", "int", "Reset GPIO (BCM)",
+           "SPI only. Empty: the screen type's (Waveshare: 25)", null=True),
     _field("display.brightness", "int", "Brightness (0-255)"),
     _field("display.rotate", "bool", "Rotate 180°"),
 
@@ -279,6 +290,7 @@ RANGES: dict[str, tuple[float, float]] = {
     "focus.exposure_s": (0.001, 3600), "focus.max_minutes": (0.1, 1440),
     "lx200.port": (1, 65535), "web.port": (1, 65535), "indi.port": (1, 65535),
     "display.bus": (0, 99), "display.brightness": (0, 255),
+    "display.dc_gpio": (0, 63), "display.reset_gpio": (0, 63),
 }
 for _f in FIELDS:
     if _f["path"] in RANGES:
