@@ -18,6 +18,8 @@ guide-camera image.
 * **Pure Python 3.10+ standard library.** Nothing to compile. Plate solving uses ASTAP
   (or astrometry.net).
 
+[HARDWARE.md](HARDWARE.md) lists the tested hardware with part numbers.
+
 ```
 Star-chart app ─────LX200 / Wi-Fi :4030────▶ BorkedSight ──INDI :7624──▶ indiserver
                                               │                            ├─ mount (e.g. EQMod)
@@ -40,6 +42,25 @@ Ekos) is left alone until it's connected again or BorkedSight restarts. Set `sta
 `false` to leave that to Ekos; if the mount is then still parked, the web page shows an
 **Unpark mount** button. It connects the guide camera itself too, and reconnects it if the
 driver hangs or crashes.
+
+## Safety
+
+BorkedSight moves the telescope by itself. It slews and makes correction moves after a goto
+from your app, connects and unparks the mount at startup, and during **Align handset** the
+handset picks its own stars and slews to them. Before you start it:
+
+* **Make sure the scope can swing freely** in every direction. Check cables, the tripod
+  legs, the pier and anything nearby. An Autostar can't tell when the tube hits something:
+  its motors slip and it still reports reaching the target.
+* **Stay with the scope** while it's moving. To stop it, press **Abort / stop mount** on the
+  web page or Stop in your app, or switch off the mount's power.
+* **It doesn't avoid the Sun.** Never use it in daylight unless every optic, including the
+  finder and guide scope, has a proper solar filter. A daytime slew can cross the Sun,
+  which can blind you and damage the cameras.
+* The only pointing limit is `mount.min_altitude_deg` (5° above the horizon by default),
+  and it's only as good as the site location the mount has.
+
+You use it at your own risk (see [LICENSE](LICENSE)).
 
 ## Install (example: StellarMate)
 
@@ -262,6 +283,18 @@ Examples:
 * **SkySafari Plus/Pro:** Settings → Telescope → Meade LX200 Classic or Autostar, Wi-Fi,
   the IP and port above.
 
+## Network security
+
+Neither the web page (port 8095) nor the LX200 port (4030) needs a password, and both
+listen on every network interface. Anyone who can reach them can move the telescope.
+That's normal for LX200 equipment, and fine on your own Wi-Fi or the box's hotspot, but:
+
+* **Never forward these ports to the internet** or open them on a public network.
+* **Change the hotspot password** on the standalone box. It defaults to `borkedsight`, so
+  run `setup-pi.sh` with your own `HOTSPOT_PSK=...`.
+* To limit a service to one interface, set `web.host` or `lx200.host` to that interface's
+  address (`127.0.0.1` for the box itself only).
+
 ## Calibrate the boresight
 
 1. From your star-chart app, slew to a bright star.
@@ -346,4 +379,12 @@ python -m unittest discover -s tests -t .
 The tests cover coordinate and plate-solution math, the LX200 protocol, the INDI stream
 parser, an end-to-end calibration and centering simulation, and the INDI client against a
 fake indiserver over TCP (stale-status races, stuck-exposure and driver-crash recovery,
-disconnected devices).
+disconnected devices). GitHub Actions runs them on every push.
+
+Run the tests on Linux (WSL works). Some serial-mount tests depend on 10 ms timing, which
+fails on Windows with Python older than 3.13 because its clock only advances in 15.6 ms
+steps there.
+
+## License
+
+[MIT](LICENSE).
