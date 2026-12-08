@@ -231,25 +231,47 @@ let lastFrameTime = 0;
 
 function coords() { return { ra: $('ra').value, dec: $('dec').value, epoch: 'j2000' }; }
 
-async function act(name, body) {
+// POST an action; whether it was accepted. Then refresh the status, unless told not to.
+async function act(name, body, thenRefresh = true) {
+  let ok = false;
   try {
     const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
     const j = await r.json();
+    ok = !!j.ok;
     if (!j.ok && j.error) alert(j.error);
   } catch (e) { alert('Request failed: ' + e); }
-  await refresh();
+  if (thenRefresh) await refresh();
+  return ok;
 }
 
 // ---------------------------------------------------------------- tabs
-const TABS = [...document.querySelectorAll('nav [data-tab]')].map(b => b.dataset.tab);
+const TAB_BUTTONS = [...document.querySelectorAll('nav [data-tab]')];
+const TABS = TAB_BUTTONS.map(b => b.dataset.tab);
 function showTab(name) {
   if (!TABS.includes(name)) name = TABS[0];
   for (const t of TABS) $('tab-' + t).hidden = t !== name;
-  for (const b of document.querySelectorAll('nav [data-tab]'))
-    b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
+  for (const b of TAB_BUTTONS) {   // only the selected tab is a Tab stop; arrows move between them
+    const on = b.dataset.tab === name;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+  }
   if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
 }
-for (const b of document.querySelectorAll('nav [data-tab]')) b.onclick = () => showTab(b.dataset.tab);
+for (const b of TAB_BUTTONS) {
+  b.id = 'tabbtn-' + b.dataset.tab;
+  b.setAttribute('aria-controls', 'tab-' + b.dataset.tab);
+  $('tab-' + b.dataset.tab).setAttribute('aria-labelledby', b.id);
+  b.onclick = () => showTab(b.dataset.tab);
+}
+document.querySelector('nav').addEventListener('keydown', e => {
+  const i = TAB_BUTTONS.indexOf(document.activeElement), n = TAB_BUTTONS.length;
+  if (i < 0) return;
+  const to = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  showTab(TABS[to]);
+  TAB_BUTTONS[to].focus();
+});
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 showTab(location.hash.slice(1));
 
@@ -272,8 +294,7 @@ async function refresh() {
   }
   const state = s.state + (s.busy ? ' …' : '');
   $('state').textContent = state;
-  focusing = s.state === 'focusing' && s.busy;
-  showFocus();
+  focusState(seq, s);
   $('detail').textContent = s.detail || '';
   $('target').textContent = s.target ? `${pos(s.target)}${s.target.label ? '  (' + s.target.label + ')' : ''}` : '–';
   $('pointing').innerHTML = s.position_unset
@@ -434,7 +455,17 @@ window.addEventListener('blur', () => jogEnd());
 
 // ---------------------------------------------------------------- focus loop
 // One button: it starts the loop, and while the loop runs it's lit and stops it.
+// A start the server accepted can take a moment to show as "focusing" (it first lets the
+// task it replaced clean up). Meanwhile the button counts it as running, so a tap stops it;
+// only a status asked for after the start was accepted can end that.
 let focusing = false;
+let focusPending = false;   // an accepted start not yet seen as "focusing"
+let focusPendingAfter = 0;  // ... accepted after status request number focusPendingAfter was sent
+function focusState(seq, s) {
+  if (focusPending && seq > focusPendingAfter && (s.state === 'focusing' || !s.busy)) focusPending = false;
+  focusing = (s.busy && s.state === 'focusing') || focusPending;
+  showFocus();
+}
 function showFocus() {
   const b = $('focusbtn');
   b.setAttribute('aria-pressed', focusing ? 'true' : 'false');
@@ -445,8 +476,16 @@ async function toggleFocus() {
   if (focusSending) return;
   focusSending = true;
   try {
-    if (focusing) await act('stop');
-    else await act('focus', { exposure_s: $('fexp').value });
+    if (focusing) {
+      focusPending = false;
+      await act('stop');
+    } else if (await act('focus', { exposure_s: $('fexp').value }, false)) {
+      focusPending = true;
+      focusPendingAfter = refreshSent;
+      focusing = true;
+      showFocus();
+      await refresh();
+    } else await refresh();
   } finally { focusSending = false; }
 }
 

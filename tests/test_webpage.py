@@ -92,15 +92,30 @@ class ControlPageTest(unittest.TestCase):
         body = self._function("refresh")
         guard = body.index("if (seq < refreshShown) return;")
         self.assertLess(guard, body.index("'offline'"))     # errors too
-        self.assertLess(guard, body.index("showFocus()"))
+        self.assertLess(guard, body.index("focusState(seq, s)"))
 
     def test_focus_loop_has_one_toggle_button(self):
         self.assertNotIn("act('stop')", self.html.split("<script>", 1)[0])   # no separate stop button
         self.assertIn("toggleFocus()", self.page.by_id["focusbtn"]["attrs"]["onclick"])
-        body = re.search(r"function toggleFocus\(\) \{(.*?)\n\}", self.script, re.S).group(1)
+        body = self._function("toggleFocus")
         self.assertIn("act('stop')", body)
         self.assertIn("act('focus'", body)
-        self.assertIn("showFocus()", re.search(r"async function refresh\(\) \{(.*?)\n\}", self.script, re.S).group(1))
+
+    def test_an_accepted_focus_start_counts_as_running_until_the_status_says_otherwise(self):
+        # The server first lets the task it replaced clean up, so "focusing" can show late.
+        toggle = self._function("toggleFocus")
+        self.assertIn("act('focus', { exposure_s: $('fexp').value }, false)", toggle)  # no refresh yet...
+        self.assertLess(toggle.index("focusPending = true"), toggle.index("await refresh()"))  # ...until this
+        self.assertIn("focusPending = false", toggle.split("act('stop')")[0])
+        state = self._function("focusState")
+        self.assertIn("seq > focusPendingAfter", state)    # only a status asked for afterwards ends it
+        self.assertIn("|| focusPending", state)
+
+    def test_tabs_are_one_tab_stop_with_arrow_keys(self):
+        self.assertIn("b.tabIndex = on ? 0 : -1", self._function("showTab"))
+        for key in ("ArrowLeft", "ArrowRight", "Home", "End"):
+            self.assertIn(key + ":", self.script)
+        self.assertIn("aria-controls", self.script)
 
     def test_moved_sections_are_in_their_tabs(self):
         where = {"state": "tab-control", "unpark": "tab-control", "align": "tab-control",
