@@ -138,6 +138,8 @@ if [ ! -f "$REPO/config.json" ]; then
     else sudo cp "$HERE/config.example.json" "$REPO/config.json"; fi
     echo "created $REPO/config.json"
 fi
+# The web page's Settings save to it, as the service user.
+[ "$(stat -c %U "$REPO/config.json")" = "$ME" ] || sudo chown "$ME" "$REPO/config.json"
 
 say "Missing pieces"
 command -v indiserver >/dev/null || echo "- INDI: install failed?"

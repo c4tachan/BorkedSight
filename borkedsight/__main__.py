@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
+import sys
 from pathlib import Path
 
 from . import __version__
@@ -16,6 +18,7 @@ from .display import make_display
 from .indi import IndiClient
 from .lx200 import Lx200Server
 from .preview import AVAILABLE as PREVIEW_AVAILABLE, Previewer
+from .profiles import ConfigStore
 from .serialmount import make_mount
 from .solver import make_solver
 from .standalone import Standalone
@@ -24,7 +27,8 @@ from .web import WebServer
 log = logging.getLogger("borkedsight")
 
 
-async def run(cfg: dict) -> None:
+async def run(cfg: dict, config_path: str | None = None) -> bool:
+    """Run until stopped. True if the settings page asked for a restart."""
     data_dir = Path(cfg["data_dir"])
     data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -43,7 +47,17 @@ async def run(cfg: dict) -> None:
         mount.start()           # a handset on a serial port: nobody else will connect it
     await Lx200Server(ctl, cfg["lx200"]["host"], int(cfg["lx200"]["port"]), cfg["lx200"]["epoch"],
                       standalone).start()
-    await WebServer(ctl, indi, cfg["web"]["host"], int(cfg["web"]["port"]), preview_path).start()
+    stop = asyncio.Event()
+    restart = False
+
+    def request_restart():
+        nonlocal restart
+        log.info("Restarting to use the saved settings")
+        restart = True
+        stop.set()
+
+    await WebServer(ctl, indi, cfg["web"]["host"], int(cfg["web"]["port"]), preview_path,
+                    ConfigStore(config_path, cfg), request_restart).start()
     if not PREVIEW_AVAILABLE:
         log.info("numpy/Pillow not installed: web preview disabled")
 
@@ -77,7 +91,6 @@ async def run(cfg: dict) -> None:
     if display_task:
         tasks.append(display_task)
 
-    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
@@ -92,6 +105,7 @@ async def run(cfg: dict) -> None:
     if not indi_mount:
         await mount.close()
     await indi.stop()
+    return restart
 
 
 def main() -> None:
@@ -103,9 +117,13 @@ def main() -> None:
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     log.info("BorkedSight %s starting", __version__)
     try:
-        asyncio.run(run(load_config(args.config)))
+        restart = asyncio.run(run(load_config(args.config), args.config))
     except KeyboardInterrupt:
-        pass
+        return
+    if restart:
+        # A fresh process, so every port, device and setting starts as it would at boot.
+        logging.shutdown()
+        os.execv(sys.executable, [sys.executable, "-m", "borkedsight", *sys.argv[1:]])
 
 
 if __name__ == "__main__":

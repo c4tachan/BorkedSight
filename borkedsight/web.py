@@ -12,12 +12,16 @@ from .coords import j2000_to_jnow, parse_sexagesimal
 log = logging.getLogger(__name__)
 
 PAGE = Path(__file__).with_name("static") / "index.html"
+CONFIG_PAGE = Path(__file__).with_name("static") / "config.html"
 
 
 class WebServer:
-    def __init__(self, controller, indi, host: str, port: int, preview_path: Path):
+    def __init__(self, controller, indi, host: str, port: int, preview_path: Path,
+                 store=None, restart=None):
         self.ctl, self.indi, self.host, self.port = controller, indi, host, port
         self.preview_path = Path(preview_path)
+        self.store = store          # profiles.ConfigStore: the settings page
+        self.restart = restart      # called to restart BorkedSight with the saved settings
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -54,6 +58,12 @@ class WebServer:
     async def _route(self, method: str, path: str, body: bytes):
         if method == "GET" and path in ("/", "/index.html"):
             return 200, "text/html; charset=utf-8", PAGE.read_bytes()
+        if method == "GET" and path in ("/config", "/config.html"):
+            return 200, "text/html; charset=utf-8", CONFIG_PAGE.read_bytes()
+        if method == "GET" and path == "/api/config":
+            if self.store is None:
+                return 404, "text/plain", b"no settings store"
+            return _json(self.store.describe())
         if method == "GET" and path == "/api/status":
             st = self.ctl.status()
             st["indi"] = {"connected": self.indi.connected, "devices": self.indi.devices(),
@@ -74,6 +84,11 @@ class WebServer:
 
     async def _action(self, action: str, args: dict):
         err = None
+        if action in SETTINGS_ACTIONS:
+            try:
+                return self._settings(action, args)
+            except (ValueError, OSError) as e:
+                return _json({"ok": False, "error": str(e)}, 400)
         if action == "goto":
             ra, dec = _coords(args)
             err = self.ctl.goto(ra, dec, label=args.get("label", "manual"))
@@ -106,6 +121,48 @@ class WebServer:
         else:
             return 404, "text/plain", b"unknown action"
         return _json({"ok": err is None, "error": err}, 200 if err is None else 400)
+
+
+    def _settings(self, action: str, args: dict):
+        """The settings page's actions. None of them moves anything."""
+        if self.store is None:
+            return 404, "text/plain", b"no settings store"
+        res: dict = {"ok": True}
+        if action == "config":
+            self.store.save(args.get("values") or {})
+            if args.get("restart"):
+                res["restart"] = self._restart()
+        elif action == "profile-save":
+            self.store.save_profile(args.get("name"), args.get("values") or {})
+        elif action == "profile-load":
+            res["values"] = self.store.profile_values(args.get("name"))
+        elif action == "profile-activate":
+            self.store.activate(args.get("name"))
+            if args.get("restart"):
+                res["restart"] = self._restart()
+        elif action == "profile-delete":
+            self.store.delete_profile(args.get("name"))
+        elif action == "restart":
+            res["restart"] = self._restart()
+        if res.get("restart"):
+            saved = "" if action == "restart" else "Saved, but not restarted: "
+            return _json({"ok": False, "error": saved + res["restart"],
+                          "config": self.store.describe()}, 400)
+        res["config"] = self.store.describe()
+        return _json(res)
+
+    def _restart(self) -> str | None:
+        """Restart soon (after this reply is sent); the reason not to, if there is one."""
+        if self.restart is None:
+            return "restarting isn't possible here: restart BorkedSight yourself"
+        if self.ctl.busy or self.ctl.jogging:
+            return f"busy ({self.ctl.state}): stop it before restarting"
+        asyncio.get_running_loop().call_later(0.5, self.restart)
+        return None
+
+
+SETTINGS_ACTIONS = ("config", "profile-save", "profile-load", "profile-activate",
+                    "profile-delete", "restart")
 
 
 def _coords(args: dict) -> tuple[float, float]:
