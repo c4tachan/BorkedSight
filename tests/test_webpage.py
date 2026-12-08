@@ -66,11 +66,33 @@ class ControlPageTest(unittest.TestCase):
         for el in ("joy", "pad", "joybtn", "bar", "barstate", "barmsg", "barstop"):
             parents = self.page.by_id[el]["parents"]
             self.assertFalse([p for p in parents if p.startswith("tab-")], f"{el} is inside {parents}")
-        self.assertIn("act('abort')", self.page.by_id["barstop"]["attrs"]["onclick"])
+        self.assertEqual(self.page.by_id["barstop"]["attrs"]["onclick"], "stopMount()")
+
+    def _function(self, name):
+        return re.search(r"function %s\([^)]*\) \{(.*?)\n\}" % name, self.script, re.S).group(1)
 
     def test_closing_the_joystick_stops_a_move(self):
-        body = re.search(r"function toggleJoy\(open\) \{(.*?)\n\}", self.script, re.S).group(1)
-        self.assertIn("jogEnd()", body)
+        self.assertIn("jogEnd()", self._function("toggleJoy"))
+
+    def test_joystick_panel_moves_keyboard_focus(self):
+        body = self._function("toggleJoy")
+        self.assertIn("$('joyclose').focus(", body)
+        self.assertIn("$('joybtn').focus(", body)
+
+    def test_stop_buttons_end_a_joystick_drag_before_aborting(self):
+        # With a finger still on the pad, the drag's heartbeat would start the mount again.
+        markup = self.html.split("<script>", 1)[0]
+        self.assertEqual(markup.count('onclick="stopMount()"'), 2)    # Control tab + bottom bar
+        self.assertNotIn("abort", markup.replace('class="danger" onclick="stopMount()">Abort', ""))
+        body = self._function("stopMount")
+        self.assertLess(body.index("jogEnd()"), body.index("act('abort')"))
+        self.assertNotIn("act('abort')", self.script.replace(body, ""))
+
+    def test_an_older_status_answer_never_replaces_a_newer_one(self):
+        body = self._function("refresh")
+        guard = body.index("if (seq < refreshShown) return;")
+        self.assertLess(guard, body.index("'offline'"))     # errors too
+        self.assertLess(guard, body.index("showFocus()"))
 
     def test_focus_loop_has_one_toggle_button(self):
         self.assertNotIn("act('stop')", self.html.split("<script>", 1)[0])   # no separate stop button

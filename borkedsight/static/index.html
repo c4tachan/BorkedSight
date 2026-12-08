@@ -125,7 +125,7 @@
                 onclick="if(confirm('The handset will slew to its alignment stars (another one each time a star cannot be solved). Is the scope clear to move anywhere above the horizon?')) act('align')">Align handset</button>
         <button onclick="act('center')">Center target</button>
         <button onclick="act('solve')">Solve here</button>
-        <button class="danger" onclick="act('abort')">Abort / stop mount</button>
+        <button class="danger" onclick="stopMount()">Abort / stop mount</button>
       </div>
     </section>
   </div>
@@ -222,7 +222,7 @@
       <span id="barstate">connecting…</span>
       <span id="barmsg"></span>
     </button>
-    <button id="barstop" onclick="act('abort')">Stop</button>
+    <button id="barstop" onclick="stopMount()">Stop</button>
   </div>
 </div>
 <script>
@@ -256,12 +256,18 @@ showTab(location.hash.slice(1));
 // ---------------------------------------------------------------- status
 const pos = p => p ? `${p.ra_str}  ${p.dec_str}` : '–';
 
+// The timer's poll and a button's refresh can overlap, and their answers can arrive in
+// either order: only show an answer if no newer request's answer has been shown already.
+let refreshSent = 0, refreshShown = 0;
 async function refresh() {
-  let s;
-  try { s = await (await fetch('/api/status')).json(); }
-  catch (e) {
+  const seq = ++refreshSent;
+  let s, err = null;
+  try { s = await (await fetch('/api/status')).json(); } catch (e) { err = e; }
+  if (seq < refreshShown) return;
+  refreshShown = seq;
+  if (err) {
     $('state').textContent = $('barstate').textContent = 'offline';
-    $('detail').textContent = $('barmsg').textContent = String(e);
+    $('detail').textContent = $('barmsg').textContent = String(err);
     return;
   }
   const state = s.state + (s.busy ? ' …' : '');
@@ -329,8 +335,21 @@ const store = {
 function toggleJoy(open) {
   open = open === undefined ? $('joy').hidden : open;
   if (!open) jogEnd();            // closing the panel mid-drag stops the mount
+  const wasInside = $('joy').contains(document.activeElement);
   $('joy').hidden = !open;
   $('joybtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  // Keyboard focus follows the panel: onto Close when it opens, back to the round button
+  // when it closes (the round button is hidden while the panel is open).
+  if (open) $('joyclose').focus({ preventScroll: true });
+  else if (wasInside || document.activeElement === document.body) $('joybtn').focus({ preventScroll: true });
+}
+
+// Stop buttons: end a joystick drag first (another finger may still be on the pad), so its
+// heartbeat can't start the mount again after the abort. jogEnd() queues a joystick stop
+// behind any move request already on its way, and the abort goes out at once.
+function stopMount() {
+  jogEnd();
+  act('abort');
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('joy').hidden) toggleJoy(false); });
 
