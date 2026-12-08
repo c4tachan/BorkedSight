@@ -1,6 +1,8 @@
-"""Status screen: what it says, how it's drawn, and the SSD1306 driver against a fake bus."""
+"""Status screen: what it says, how it's drawn, and the SSD1306 and SH1106 drivers against fake chips."""
 
 import asyncio
+import os
+import struct
 import tempfile
 import time
 import unittest
@@ -11,8 +13,8 @@ from unittest import mock
 from borkedsight import display
 from borkedsight.centering import Controller
 from borkedsight.config import load_config
-from borkedsight.display import (Frame, HEIGHT, Screen, Ssd1306, StatusDisplay, WIDTH, _FONT, format_angle,
-                                 format_pos, make_display, status_screen)
+from borkedsight.display import (Frame, Oled, Screen, StatusDisplay, WIDTH, _FONT, format_angle, format_pos,
+                                 make_display, status_screen)
 from borkedsight.solver import SolveError
 from tests.test_centering import SimCamera, SimMount, SimSolver
 
@@ -20,16 +22,17 @@ ADDRESS = "IP 192.168.1.229"
 
 
 class FakeBus:
-    """Acts like the SSD1306: keeps the RAM and the few registers we care about."""
+    """Acts like an SSD1306: keeps the RAM and the few registers we care about."""
 
-    def __init__(self):
-        self.ram = bytearray(b"\xAA" * (WIDTH * 4))     # noise, as after power-up
+    def __init__(self, height=32):
+        self.ram = bytearray(b"\xAA" * (WIDTH * height // 8))     # noise, as after power-up
         self.on = False
         self.page = 0
         self.writes = 0
         self.opens = 0
         self.broken = False
         self.on_with = None
+        self.commands = []
 
     def open(self):
         self.opens += 1
@@ -42,16 +45,76 @@ class FakeBus:
             raise OSError(121, "Remote I/O error")
         self.writes += 1
         if data[0] == 0x40:
-            self.ram[self.page * WIDTH:self.page * WIDTH + len(data) - 1] = data[1:]
-        elif data[1] == 0x21:
-            self.page = data[5]
-        elif data[1] in (0xAE, 0xAF):
+            self.data(data[1:])
+            return
+        self.commands.append(bytes(data[1:]))
+        if data[1] in (0xAE, 0xAF):
             self.on = data[1] == 0xAF
             if self.on:
-                self.on_with = bytes(self.ram)
+                self.on_with = bytes(self.visible())
+        else:
+            self.command(data[1:])
+
+    def command(self, cmd):
+        if cmd[0] == 0x21:
+            self.page = cmd[4]
+
+    def data(self, data):
+        self.ram[self.page * WIDTH:self.page * WIDTH + len(data)] = data
+
+    def visible(self):
+        return self.ram
 
     def close(self):
         pass
+
+
+class FakeSh1106(FakeBus):
+    """Acts like an SH1106 module: 132 columns of RAM, of which columns 2-129 are on the glass."""
+
+    RAM_W = 132
+
+    def __init__(self, height=64):
+        super().__init__(height)
+        self.ram = bytearray(b"\xAA" * (self.RAM_W * height // 8))
+        self.column = 0
+
+    def command(self, cmd):
+        assert cmd[0] not in (0x20, 0x21, 0x22, 0x8D), "SSD1306-only command"
+        if cmd[0] & 0xF0 == 0xB0 and len(cmd) == 3:
+            self.page, self.column = cmd[0] & 0x0F, (cmd[1] & 0x0F) | (cmd[2] & 0x0F) << 4
+
+    def data(self, data):
+        at = self.page * self.RAM_W + self.column
+        assert self.column + len(data) <= self.RAM_W, "wrote past the end of the page"
+        self.ram[at:at + len(data)] = data
+
+    def visible(self):
+        return b"".join(self.ram[p * self.RAM_W + 2:p * self.RAM_W + 2 + WIDTH]
+                        for p in range(len(self.ram) // self.RAM_W))
+
+
+class FakeSsd1305(FakeSh1106):
+    """The Waveshare 2.23" HAT: SSD1305 with 132 columns of RAM, columns 4-131 on the glass."""
+
+    def __init__(self):
+        super().__init__(32)
+
+    def visible(self):
+        return b"".join(self.ram[p * self.RAM_W + 4:(p + 1) * self.RAM_W] for p in range(4))
+
+
+class FakeGpio:
+    def __init__(self, lines, high=()):
+        self.lines, self.values, self.log = lines, {n: n in high for n in lines}, []
+        FakeGpio.last = self
+
+    def set(self, line, value):
+        self.values[line] = value
+        self.log.append((line, value))
+
+    def close(self):
+        self.closed = True
 
 
 class DrawingTests(unittest.TestCase):
@@ -65,9 +128,10 @@ class DrawingTests(unittest.TestCase):
             self.assertLessEqual(len(title) * advance - 1, WIDTH, title)
 
     def test_drawing_off_the_edge_is_clipped(self):
-        f = Frame()
-        f.text(120, 28, "WWW")
-        self.assertEqual(len(f.buf), WIDTH * HEIGHT // 8)
+        for height in (32, 64):
+            f = Frame(height)
+            f.text(120, height - 4, "WWW")
+            self.assertEqual(len(f.buf), WIDTH * height // 8)
 
     def test_unknown_characters_dont_crash(self):
         self.assertEqual(Screen("A", ["—\x07"]).draw(), Screen("A", ["??"]).draw())
@@ -77,6 +141,10 @@ class DrawingTests(unittest.TestCase):
         first, second = s.draw(0), s.draw(display.PAGE_S)
         self.assertNotEqual(first, second)
         self.assertEqual(s.draw(2 * display.PAGE_S), first)      # two pages, then round again
+        tall = s.draw(0, height=64)                                 # a taller screen fits it all
+        self.assertEqual(len(tall), WIDTH * 8)
+        self.assertEqual(s.draw(display.PAGE_S, height=64), tall)
+        self.assertEqual(tall[:WIDTH * 4], first)                   # same layout, more lines
 
     def test_working_screens_move(self):
         s = Screen("SLEWING", [], working=True)
@@ -245,7 +313,7 @@ class ScreenTests(unittest.TestCase):
 class DriverTests(unittest.TestCase):
     def setUp(self):
         self.bus = FakeBus()
-        self.oled = Ssd1306(self.bus.open)
+        self.oled = Oled(self.bus.open)
 
     def test_turns_on_only_once_drawn(self):
         frame = Screen("READY", ["hello"]).draw()
@@ -261,6 +329,56 @@ class DriverTests(unittest.TestCase):
         self.oled.show(new)
         self.assertEqual(self.bus.writes, n + 2)          # one page: its address, then its data
         self.assertEqual(bytes(self.bus.ram), new)
+
+    def test_ssd1306_128x64(self):
+        bus = FakeBus(64)
+        oled = Oled(bus.open, "ssd1306", 64)
+        frame = Screen("FAILED", ["a long reason " * 6]).draw(height=64)
+        oled.show(frame)
+        self.assertEqual(bus.on_with, frame)
+        init = bus.commands[0]
+        self.assertEqual(init[init.index(0xA8) + 1], 63)            # 64 rows
+        self.assertEqual(init[init.index(0xDA) + 1], 0x12)          # wired as on 64-row modules
+        self.assertEqual(self.bus.commands, [])                     # (the 32-row one wasn't touched)
+        Oled(self.bus.open).show(Screen("READY", []).draw())
+        init = self.bus.commands[0]
+        self.assertEqual((init[init.index(0xA8) + 1], init[init.index(0xDA) + 1]), (31, 0x02))
+
+    def test_sh1106(self):
+        bus = FakeSh1106()
+        oled = Oled(bus.open, "sh1106", 64)
+        frame = Screen("READY", ["one", "two", "three"]).draw(height=64)
+        oled.show(frame)
+        self.assertEqual(bus.on_with, frame)
+        self.assertNotIn(0xAA, bus.ram[:2] + bus.ram[130:132])     # no power-up noise at the edges
+        n = bus.writes
+        new = Screen("READY", ["one", "two", "four"]).draw(height=64)
+        oled.show(new)
+        self.assertEqual(bus.writes, n + 2)                         # one page: its address, then its data
+        self.assertEqual(bytes(bus.visible()), new)
+        oled.off()
+        self.assertFalse(bus.on)
+
+    def test_ssd1305(self):
+        bus = FakeSsd1305()
+        oled = Oled(bus.open, "ssd1305", 32)
+        frame = Screen("READY", ["one", "two"]).draw()
+        oled.show(frame)
+        self.assertEqual(bus.on_with, frame)
+        self.assertEqual(bytes(bus.ram[:4]), bytes(4))                  # hidden columns blanked
+        init = bus.commands[0]
+        self.assertEqual((init[init.index(0xA8) + 1], init[init.index(0xDA) + 1]), (31, 0x12))
+        new = Screen("READY", ["one", "three"]).draw()
+        n = bus.writes
+        oled.show(new)
+        self.assertEqual(bus.writes, n + 2)
+        self.assertEqual(bytes(bus.visible()), new)
+
+    def test_bad_geometry(self):
+        with self.assertRaises(ValueError):
+            Oled(self.bus.open, "ssd1306", 48)
+        with self.assertRaises(ValueError):
+            Oled(self.bus.open, "st7735", 64)
 
     def test_redraws_after_a_glitch(self):
         frame = Screen("READY", []).draw()
@@ -311,6 +429,45 @@ class DriverTests(unittest.TestCase):
             self.assertLessEqual(len(logs.output), 5)      # says so once, not on every retry
         asyncio.run(scenario())
 
+    @unittest.skipUnless(os.name == "posix", "fcntl")
+    def test_spi_device(self):
+        with tempfile.NamedTemporaryFile() as spidev, mock.patch("fcntl.ioctl") as ioctl:
+            dev = display.SpiDevice(spidev.name, dc=24, reset=25, gpio=FakeGpio)
+            gpio = FakeGpio.last
+            self.assertEqual(gpio.lines, [24, 25])
+            self.assertEqual(gpio.log, [(25, False), (25, True)])           # reset pulse
+            self.assertEqual([c.args[1] for c in ioctl.call_args_list], [0x40016B01, 0x40046B04])
+            dev.write(bytes((0x00, 0xAF)))
+            self.assertFalse(gpio.values[24])                               # command
+            dev.write(bytes((0x40, 0x01, 0x02)))
+            self.assertTrue(gpio.values[24])                                # data
+            dev.close()
+            self.assertTrue(gpio.closed)
+            self.assertEqual(Path(spidev.name).read_bytes(), bytes((0xAF, 0x01, 0x02)))   # control bytes not sent
+
+    @unittest.skipUnless(os.name == "posix", "fcntl")
+    def test_gpio_request_layout(self):
+        seen = {}
+
+        def ioctl(fd, request, arg):
+            if request == display._GPIO_V2_GET_LINE:
+                seen["req"] = bytes(arg)
+                struct.pack_into("i", arg, 588, 99)
+            else:
+                seen.setdefault("set", []).append((request, arg))
+        with tempfile.NamedTemporaryFile() as chip, mock.patch("fcntl.ioctl", ioctl),                 mock.patch.object(display, "_gpio_chip", lambda: chip.name), mock.patch.object(display.os, "close"):
+            g = display.GpioOutputs([24, 25], high=[25])
+            self.assertEqual(g.fd, 99)
+            req = seen["req"]
+            self.assertEqual(len(req), 592)
+            self.assertEqual(struct.unpack_from("2I", req, 0), (24, 25))
+            self.assertEqual(req[256:268], b"borkedsight\0")
+            self.assertEqual(struct.unpack_from("QI", req, 288), (display._GPIO_V2_LINE_FLAG_OUTPUT, 1))
+            self.assertEqual(struct.unpack_from("IIQQ", req, 320), (2, 0, 0b10, 0b11))   # 25 starts high
+            self.assertEqual(struct.unpack_from("I", req, 560), (2,))
+            g.set(25, False)
+            self.assertEqual(seen["set"], [(display._GPIO_V2_LINE_SET_VALUES, struct.pack("QQ", 0, 0b10))])
+
     def test_config(self):
         cfg = load_config(None)["display"]
         self.assertIsNone(make_display(None, None, cfg))                      # off by default
@@ -320,6 +477,20 @@ class DriverTests(unittest.TestCase):
                 self.assertIsNone(make_display(None, None, cfg | {"type": "nixie"}))
             with self.assertLogs("borkedsight.display", "WARNING"):
                 self.assertIsNone(make_display(None, None, cfg | {"type": "pioled", "address": "x"}))
+            with self.assertLogs("borkedsight.display", "WARNING"):
+                self.assertIsNone(make_display(None, None, cfg | {"type": "ssd1306", "height": 48}))
+            for kind, height, want in (("pioled", None, ("ssd1306", 32)), ("SSD1306", None, ("ssd1306", 64)),
+                                       ("ssd1306", 32, ("ssd1306", 32)), ("sh1106", None, ("sh1106", 64)),
+                                       ("waveshare-2.23", None, ("ssd1305", 32))):
+                screen = make_display(None, None, cfg | {"type": kind, "height": height}).screen
+                self.assertEqual((screen.controller, screen.height), want, kind)
+            with mock.patch.object(display, "SpiDevice") as spi:
+                make_display(None, None, cfg | {"type": "waveshare-2.23"}).screen.open_device()
+                spi.assert_called_once_with("/dev/spidev0.0", 24, 25)
+            with self.assertLogs("borkedsight.display", "WARNING"):       # SPI without a D/C line
+                self.assertIsNone(make_display(None, None, cfg | {"type": "ssd1305", "interface": "spi"}))
+            with self.assertLogs("borkedsight.display", "WARNING"):
+                self.assertIsNone(make_display(None, None, cfg | {"type": "ssd1305", "interface": "usb"}))
 
 
 if __name__ == "__main__":

@@ -102,8 +102,12 @@ DEFAULTS: dict = {
     },
     # Small status screen on the box itself (see display.py).
     "display": {
-        "type": None,               # "pioled": Adafruit PiOLED, or any 128x32 SSD1306 on I2C
-        "bus": 1, "address": "0x3c",
+        "type": None,               # "pioled", "ssd1306", "sh1106", "ssd1305" or "waveshare-2.23"
+        "height": None,             # 32 or 64 pixels; None: what the type usually is
+        "interface": None,          # "i2c" or "spi"; None: what the type usually uses
+        "bus": 1, "address": "0x3c",            # I2C
+        "spi_device": "/dev/spidev0.0",         # SPI, with these BCM GPIO numbers
+        "dc_gpio": None, "reset_gpio": None,    # None: the type's (Waveshare: 24 and 25)
         "brightness": 40,           # 0-255; low values are kinder to dark-adapted eyes
         "rotate": False,            # turn the picture 180 degrees
     },

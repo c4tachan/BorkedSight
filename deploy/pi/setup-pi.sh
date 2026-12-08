@@ -28,7 +28,7 @@ command -v indiserver >/dev/null && INDI_PKGS=""       # already built from sour
 sudo apt-get update -qq
 # shellcheck disable=SC2086
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-    $INDI_PKGS gpsd gpsd-clients chrony dnsmasq-base python3-numpy python3-pil curl unzip
+    $INDI_PKGS gpsd gpsd-clients chrony dnsmasq-base python3-numpy python3-pil curl unzip i2c-tools
 
 say "Boot config: headless, GPS on the GPIO serial port"
 if ! grep -q "^# BorkedSight" "$BOOT/config.txt"; then
@@ -48,19 +48,22 @@ fi
 sudo systemctl disable hciuart 2>/dev/null || true
 [ -z "$LIVE" ] || sudo systemctl stop hciuart 2>/dev/null || true
 
-say "I2C, for the PiOLED status screen"
-if ! grep -q "^dtparam=i2c_arm=on" "$BOOT/config.txt"; then
-    if grep -q "^#dtparam=i2c_arm=on" "$BOOT/config.txt"; then
-        sudo sed -i 's/^#dtparam=i2c_arm=on/dtparam=i2c_arm=on/' "$BOOT/config.txt"
-    else
-        echo "dtparam=i2c_arm=on" | sudo tee -a "$BOOT/config.txt" >/dev/null
+say "I2C and SPI, for status screens"
+for param in i2c_arm spi; do
+    if ! grep -q "^dtparam=$param=on" "$BOOT/config.txt"; then
+        if grep -q "^#dtparam=$param=on" "$BOOT/config.txt"; then
+            sudo sed -i "s/^#dtparam=$param=on/dtparam=$param=on/" "$BOOT/config.txt"
+        else
+            echo "dtparam=$param=on" | sudo tee -a "$BOOT/config.txt" >/dev/null
+        fi
+        echo "$param turned on - reboot to apply"
     fi
-fi
+done
 echo i2c-dev | sudo tee /etc/modules-load.d/borkedsight-i2c.conf >/dev/null
 [ -z "$LIVE" ] || sudo modprobe i2c-dev || true
 
-say "User $ME: serial ports, I2C, cameras, GPIO"
-for g in dialout i2c video gpio plugdev; do
+say "User $ME: serial ports, I2C, SPI, cameras, GPIO"
+for g in dialout i2c spi video gpio plugdev; do
     if getent group "$g" >/dev/null; then sudo usermod -aG "$g" "$ME"; fi
 done
 

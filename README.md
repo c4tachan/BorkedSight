@@ -241,25 +241,41 @@ unless set in `config.json`):
 
 ### Status screen
 
-An Adafruit PiOLED (product 3527, or any 128x32 SSD1306 on I2C) shows what BorkedSight is
-doing: slewing, centering (which iteration and step, and how far off the last solve was),
-solving, calibrating, focusing, centered, or failed and why. When idle it shows where the
-scope points and the box's IP address. It also says when the drivers, mount or camera are
-missing, or the mount is parked or unaligned.
+A small OLED screen shows what BorkedSight is doing: slewing, centering (which iteration and
+step, and how far off the last solve was), solving, calibrating, focusing, centered, or failed
+and why. When idle it shows where the scope points and the box's IP address. It also says
+when the drivers, mount or camera are missing, or the mount is parked or unaligned.
 
-With the power off, plug it onto header pins 1-6. It covers the 3.3 V on pin 1, so a GPS
-module takes its 3.3 V from pin 17 instead. `setup-pi.sh` turns on I2C, and no extra
-packages are needed. If the screen stays dark, `journalctl -u borkedsight` says why. It goes
-dark when BorkedSight stops.
+It works with monochrome 128x32 and 128x64 screens:
+
+* the Adafruit PiOLED (product 3527), on I2C
+* the Waveshare 2.23" OLED HAT (SSD1305), on SPI as it comes
+* most cheap I2C modules, which use an SSD1306 (0.91" and 0.96" screens) or an SH1106 (1.3"
+  screens)
+
+A 64-pixel-tall screen shows six lines of detail instead of two. Colour screens don't work.
+
+With the power off, plug the PiOLED onto header pins 1-6. It covers the 3.3 V on pin 1, so a
+GPS module takes its 3.3 V from pin 17 instead. The Waveshare HAT covers the whole header; it
+uses SPI0 (GPIO 8, 10, 11) plus GPIO 24 and 25. Wire a 4-pin module's VCC to pin 1 (3.3 V,
+not 5 V: the module's pull-up resistors connect to it, and the Pi's pins take only 3.3 V), GND
+to pin 6, SDA to pin 3 and SCL to pin 5. Check the labels: some modules swap VCC and GND.
+`setup-pi.sh` turns on I2C and SPI (reboot after), and no extra packages are needed.
+`i2cdetect -y 1` shows an I2C screen's address. If the screen stays dark, `journalctl -u
+borkedsight` says why. It goes dark when BorkedSight stops.
 
 The `display` settings:
 
 | Key | Meaning |
 |---|---|
-| `type` | `"pioled"`, or `null` (the default) for no screen |
+| `type` | `"pioled"`, `"waveshare-2.23"`, `"ssd1306"`, `"sh1106"`, `"ssd1305"`, or `null` (the default) for no screen. If a 1.3" screen shows garbage, try the other of `"ssd1306"` and `"sh1106"` |
+| `height` | 32 or 64 pixels. Default: 32 for `"pioled"`, `"waveshare-2.23"` and `"ssd1305"`, 64 for the others (so set 32 for a 0.91" module) |
 | `brightness` | 0-255, default 40; lower is kinder to dark-adapted eyes |
 | `rotate` | `true` turns the picture upside down |
-| `bus`, `address` | I2C bus and address, default 1 and `"0x3c"` |
+| `interface` | `"i2c"` or `"spi"`. Default: SPI for `"waveshare-2.23"`, I2C for the others |
+| `bus`, `address` | I2C bus and address, default 1 and `"0x3c"` (some modules use `"0x3d"`) |
+| `spi_device` | SPI device, default `"/dev/spidev0.0"` |
+| `dc_gpio`, `reset_gpio` | For SPI: the BCM GPIO numbers of the data/command and reset lines. Default 24 and 25 for `"waveshare-2.23"`; another SPI screen needs at least `dc_gpio` |
 
 ### Lost mounts and mount type
 
