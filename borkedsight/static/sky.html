@@ -5,9 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>BorkedSight sky</title>
 <style>
-  /* Same night-vision palette as the control page. The sky itself is tinted red by a CSS
-     filter on the canvas (Night button), so stars and labels keep their brightness order. */
-  :root { --bg:#000; --panel:rgba(20,0,0,.88); --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; }
+  /* Two modes, switched by the mode button and remembered on this phone.
+     Normal: true-colour sky, neutral panels. Night: the control page's red-on-black palette,
+     and the sky turned red and dimmed by a CSS filter on the canvas (stars and labels keep
+     their brightness order), so nothing on the screen spoils dark-adapted eyes. */
+  :root { --bg:#000; --panel:rgba(16,20,28,.85); --line:#3a4454; --fg:#dfe5ec; --dim:#8b96a5; --hi:#ffcc4d; --stop:#ff5a5a; }
+  body.night { --panel:rgba(20,0,0,.88); --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; --stop:#ff4040; }
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif;
                overflow:hidden; overscroll-behavior:none; }
@@ -15,7 +18,9 @@
   body.night #stel { filter: grayscale(1) sepia(1) saturate(8) hue-rotate(-50deg) brightness(.75); }
   .bar { position:fixed; left:0; right:0; display:flex; gap:6px; padding:8px; align-items:center; pointer-events:none; }
   .bar > * { pointer-events:auto; }
-  #top { top:0; }
+  #top { top:0; flex-wrap:wrap; }
+  #top .spacer { flex:1; }
+  #q { order:10; flex-basis:100%; }   /* its own row: room to type on a phone */
   #bottom { bottom:0; flex-direction:column; align-items:stretch; }
   a, button, input { font:inherit; }
   a.nav { color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 10px;
@@ -25,7 +30,7 @@
            font-weight:600; cursor:pointer; }
   button:active, button.on { background:var(--line); }
   button.quiet { border-color:var(--dim); color:var(--dim); font-weight:400; }
-  button.danger { border-color:var(--hi); color:var(--hi); }
+  button.danger { border-color:var(--stop); color:var(--stop); }
   button:disabled { opacity:.4; }
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
   #sel { display:none; }
@@ -36,25 +41,29 @@
   #state { font-size:13px; }
   #state b { color:var(--hi); }
   .err { color:var(--hi); }
-  #missing { position:fixed; inset:60px 12px auto; display:none; }
+  #missing { position:fixed; inset:110px 12px auto; display:none; }
   #missing code { color:var(--hi); }
 </style>
 </head>
 <body class="night">
+<script>   // before anything is drawn, so a night-mode page never flashes bright
+  try { if (localStorage.getItem('bs.skymode') === 'normal') document.body.classList.remove('night'); } catch (e) {}
+</script>
 <canvas id="stel"></canvas>
 
 <div class="bar" id="top">
   <a class="nav" href="/">◀ Control</a>
   <a class="nav" href="/config" title="Settings: eyepieces, field circles, mount…">⚙</a>
   <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">
-  <button id="night" class="quiet on" title="Red night view">Night</button>
+  <button id="night" class="quiet" title="Switch between normal and red night-vision view">Night</button>
   <button id="motion" class="quiet" title="Point the phone at the sky" hidden>Motion</button>
 </div>
 
 <div class="panel" id="missing">
   <b>The planetarium isn't installed on this box.</b>
-  <p>Run <code>sh tools/install-planetarium.sh</code> in the BorkedSight directory (it needs the
-    internet once), then reload this page. See "Planetarium" in README.md.</p>
+  <p>Download <code>planetarium.tar.gz</code> from a BorkedSight release on GitHub, copy it to
+    the box, and there run <code>TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh</code>
+    in the BorkedSight directory. Then reload this page. See "Planetarium" in README.md.</p>
 </div>
 
 <div class="bar" id="bottom">
@@ -287,7 +296,19 @@ $('follow').onclick = () => {
   $('follow').classList.toggle('on', follow);
   if (follow && status) showStatus();
 };
-$('night').onclick = () => $('night').classList.toggle('on', document.body.classList.toggle('night'));
+function showMode() {
+  const night = document.body.classList.contains('night');
+  $('night').textContent = night ? '🌙 Night' : '☀ Normal';
+  $('night').setAttribute('aria-pressed', String(night));
+  overlayKey = '';                      // redraw the scope overlay in this mode's colours
+  if (stel && status) drawOverlay();
+}
+$('night').onclick = () => {
+  const night = document.body.classList.toggle('night');
+  try { localStorage.setItem('bs.skymode', night ? 'night' : 'normal'); } catch (e) {}
+  showMode();
+};
+showMode();
 
 // ------------------------------------------------------------------ search
 // The engine finds anything it has loaded by its designation: "NAME Vega", "M 31",
@@ -328,8 +349,14 @@ const feature = (geometry, color, width) => ({ type: 'Feature', geometry,
 const label = (coords, text, color) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: coords },
   properties: { title: text, 'text-anchor': 'bottom', 'text-size': 11, stroke: color, 'stroke-opacity': 0, 'fill-opacity': 0 } });
 
+// Scope overlay colours. In night mode the canvas filter turns everything red anyway, so the
+// guide box differs by brightness; in normal mode by colour.
+const overlayColours = () => document.body.classList.contains('night')
+  ? { scope: '#ff3030', guide: '#a04000' } : { scope: '#ff4d4d', guide: '#4dc3ff' };
+
 function drawOverlay() {
   if (!overlay) return;
+  const col = overlayColours();
   const s = status, feats = [];
   const p = s.pointing_j2000 && !s.position_unset ? [s.pointing_j2000[0] * 15, s.pointing_j2000[1]] : null;
   if (p) {
@@ -338,19 +365,19 @@ function drawOverlay() {
     const circles = info.circles || [];
     const arm = (info.crosshair_arcmin || 30) / 2;
     for (const [e, n] of [[1, 0], [0, 1]])
-      feats.push(feature({ type: 'LineString', coordinates: [deproject(...p, -arm * e, -arm * n), deproject(...p, arm * e, arm * n)] }, '#ff3030'));
+      feats.push(feature({ type: 'LineString', coordinates: [deproject(...p, -arm * e, -arm * n), deproject(...p, arm * e, arm * n)] }, col.scope));
     for (const c of circles) {
       const r = c.diameter_arcmin / 2, ring = [];
       for (let i = 0; i <= 64; i++) {
         const a = i / 64 * 2 * Math.PI;
         ring.push(deproject(...p, r * Math.cos(a), r * Math.sin(a)));
       }
-      feats.push(feature({ type: 'LineString', coordinates: ring }, '#ff3030'));
-      feats.push(label(deproject(...p, 0, r), c.label, '#ff3030'));   // on its north edge
+      feats.push(feature({ type: 'LineString', coordinates: ring }, col.scope));
+      feats.push(label(deproject(...p, 0, r), c.label, col.scope));   // on its north edge
     }
     if (info.guide_fov && s.guide_frame) {
       const ring = s.guide_frame.map(([e, n]) => deproject(...p, e, n));
-      feats.push(feature({ type: 'LineString', coordinates: ring.concat([ring[0]]) }, '#c06000', 1));
+      feats.push(feature({ type: 'LineString', coordinates: ring.concat([ring[0]]) }, col.guide, 1));
     }
   }
   const key = JSON.stringify(feats);
