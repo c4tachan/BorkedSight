@@ -48,9 +48,9 @@ async def run(cfg: dict) -> None:
         log.info("numpy/Pillow not installed: web preview disabled")
 
     # Identify devices in the background so the servers come up even before INDI does.
-    # This never *connects* anything: StellarMate's profile (or the user) does that, and
-    # we don't want to keep poking EQMod while the mount is powered off. Standalone mode
-    # (no Ekos) is the exception: then we connect and set up the mount ourselves.
+    # Connecting the mount (standalone.connect_mount, on by default) is Standalone.run's job:
+    # it backs off while the mount is powered off, since each attempt makes EQMod log an
+    # error. The camera is connected when it's first needed.
     # A serial handset logs its own connection state, so it isn't in this loop.
     tasks = []
     if standalone.manages_mount:

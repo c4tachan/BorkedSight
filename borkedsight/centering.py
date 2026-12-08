@@ -8,12 +8,16 @@ in the guide-camera image that the main scope is looking at. Every solve then
 answers "where is the main scope pointing?" by evaluating the plate solution at
 that pixel.
 
-That pixel would be the same on both sides of the meridian if the scopes were
-perfectly rigid, but they aren't: after a meridian flip gravity pulls the other way,
-so guide-scope rings, the focuser/diagonal or a moving primary mirror shift the main
-scope relative to the guide scope (by arcminutes on light hardware). So we keep one
-calibration per pier side. A side that hasn't been calibrated yet borrows the most
-recent calibration from the other side, which is close but not exact.
+For rigid scopes that pixel is the same on both sides of the meridian, so one
+calibration does. Flexure can move it: after a flip gravity pulls the other way, so
+guide-scope rings, the focuser/diagonal or a moving primary mirror can shift the main
+scope relative to the guide scope. So each pier side can keep its own calibration, and
+a side that hasn't been calibrated borrows the most recent one from the other side.
+
+A sky-fixed error in the calibration's reference, such as the app's coordinates read in
+the wrong epoch (lx200.epoch), cancels out on the side it was made on but doubles after
+a flip, because the guide camera turns 180 degrees on the sky. A large miss after a flip
+(tens of arcminutes) is that, not flexure.
 
 Pointing offsets
 ----------------
@@ -199,7 +203,7 @@ class Controller:
     def moving(self) -> bool:
         """A goto or centering is under way: what the app's "slewing?" query (:D#) reports.
         Calibrating, solving and focusing don't move the mount, so they don't count."""
-        return self.busy and self.state in ("slewing", "centering")
+        return self.busy and self.state in ("slewing", "centering", "aligning")
 
     def status(self) -> dict:
         rep = self.reported_position()
@@ -215,6 +219,8 @@ class Controller:
             "pier_side": self.mount.pier_side(),
             "position_unset": self.mount.position_unset(),
             "sync_when_lost": bool(self.cfg["mount"].get("sync_when_lost")),
+            "can_align": self.can_align,
+            "align_method": self.cfg["mount"].get("align_method", "Easy"),
             "parked": self.mount.parked(),
             "slew_rates": [n for n in self.mount.slew_rates() if "CUSTOM" not in n.upper()],
             "offsets_arcmin": {k: [round(v[0] * 15 * 60, 2), round(v[1] * 60, 2)]
@@ -265,6 +271,22 @@ class Controller:
 
     def solve_here(self) -> None:
         self._start(self._solve_here())
+
+    @property
+    def can_align(self) -> bool:
+        """The mount can run the handset's own alignment (a handset on a serial port)."""
+        return callable(getattr(self.mount, "align", None))
+
+    def align(self, method: str | None = None) -> str | None:
+        """Run the handset's alignment (it picks the stars and slews to them), then solve once
+        so our corrections start from where the scope really points. Returns an error string,
+        or None if started."""
+        if not self.can_align:
+            return "automatic alignment needs the handset on a serial port (mount.driver \"lx200-serial\")"
+        if not self.mount.is_connected():
+            return "Mount not connected"
+        self._start(self._align(method or self.cfg["mount"].get("align_method", "Easy")))
+        return None
 
     def focus(self, exposure_s: float | None = None) -> str | None:
         """Loop short exposures (no solving, no mount moves) with a live preview until stop()."""
@@ -580,6 +602,106 @@ class Controller:
         self._set("solving", f"{where}; syncing the mount", "syncing the mount")
         self._set("idle", f"{where}; {await self._sync_lost_mount(m)}")
 
+    async def _align(self, method: str) -> None:
+        self._set("aligning", f"starting the handset's {method} alignment - keep clear of the scope")
+        stars = 0
+
+        def progress(text: str) -> None:
+            # The handset has taken the align item (or the alignment is under way), so the
+            # offsets measured against its old model mean nothing any more.
+            self.offsets.clear()
+            self._set("aligning", f"handset: {text}")
+
+        mcfg = self.cfg["mount"]
+        solve_stars = bool(mcfg.get("align_solve_stars", True))
+        center = (solve_stars and bool(mcfg.get("align_center_stars", True))
+                  and callable(getattr(self.mount, "nudge_altaz", None)))
+        if center and not self.mount.is_altaz():
+            # On a wedge the arrow keys move RA/Dec, not the alt/az the nudges are worked out in.
+            self.event("The mount is equatorial, so alignment stars are solved but not centered")
+            center = False
+        max_iter = max(1, int(mcfg.get("align_center_iterations", 5))) if center else 1
+        settle = float(mcfg.get("settle_s", 2.0))
+
+        async def at_star(text: str) -> bool:
+            """Solve at an alignment star and nudge it onto the boresight (the handset's own
+            idea of the star is where it slewed to). False: no solve, so ask for another star."""
+            nonlocal stars
+            stars += 1
+            try:
+                ok = await center_star(text)
+            finally:
+                self.offsets.clear()           # measured against a half-made model
+            # Not in the finally: after a takeover cancels this, the state is the takeover's.
+            self._set("aligning", f"star {stars}: " + ("telling the handset" if ok
+                                                       else "asking the handset for another star"))
+            return ok
+
+        async def center_star(text: str) -> bool:
+            star = self.mount.position()
+            for i in range(1, max_iter + 1):
+                self._set("aligning", f"star {stars}: solving" + (f" ({i}/{max_iter})" if center else ""),
+                          "solving")
+                try:
+                    m = await self._measure(allow_lost=True)
+                except (SolveError, RuntimeError, OSError, asyncio.TimeoutError) as e:
+                    if i > 1:      # solved here before (a passing cloud?): keep the nudges made
+                        self.event(f"Alignment star {stars}: not solved again ({e}); taking it as "
+                                   f"it is", logging.WARNING)
+                        return True
+                    self.event(f"Alignment star {stars}: not solved ({e}); asking the handset for "
+                               f"another star", logging.WARNING)
+                    return False
+                if star is None or star[0] is None or self.mount.position_unset():
+                    self.event(f"Alignment star {stars}: scope at {format_ra(m.actual[0])} "
+                               f"{format_dec(m.actual[1])}; the handset didn't say where the star is")
+                    return True
+                off = separation_deg(*m.actual, *star)
+                if i == 1:
+                    self.event(f"Alignment star {stars}: the scope is {off:.2f} deg from where the "
+                               f"handset thinks ({text})")
+                if not center:
+                    return True
+                if off * 3600.0 <= self.tolerance_arcsec:
+                    self.event(f"Alignment star {stars}: centered, {off * 3600:.0f}\" off")
+                    return True
+                if i == max_iter:
+                    break
+                site = self.mount.site()
+                if site is None:
+                    self.event(f"Alignment star {stars}: the site is unknown, so it can't be centered")
+                    return True
+                a_alt, a_az = alt_az(*m.actual, *site)
+                t_alt, t_az = alt_az(*star, *site)
+                self._set("aligning", f"star {stars}: {off * 60:.1f}' off; nudging it to the center", "moving")
+                try:
+                    await self.mount.nudge_altaz(t_alt - a_alt, (t_az - a_az + 180.0) % 360.0 - 180.0)
+                except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+                    self.event(f"Alignment star {stars}: couldn't nudge the scope ({e}); taking it "
+                               f"as it is", logging.WARNING)
+                    return True
+                self._last_motion = time.monotonic()
+                await asyncio.sleep(settle)
+            self.event(f"Alignment star {stars}: still {off * 3600:.0f}\" off after {max_iter} "
+                       f"solves; taking it as it is", logging.WARNING)
+            return True
+
+        final = await self.mount.align(method, progress, at_star if solve_stars else None)
+        self.offsets.clear()
+        self._set("aligning", f"handset aligned ({final}); solving to check", "solving")
+        try:
+            m = await self._measure(allow_lost=True)
+        except SolveError as e:
+            self._set("aligned", f"handset aligned; the check solve failed ({e})")
+            return
+        self._record(m, None, None, 0)
+        if m.lost:
+            self._set("aligned", f"handset aligned, but it is far off: the scope is at "
+                                 f"{format_ra(m.actual[0])} {format_dec(m.actual[1])}")
+            return
+        off = separation_deg(*m.actual, *m.mount)
+        self._set("aligned", f"handset aligned; {off:.2f} deg off where it thinks it points (corrected from now on)")
+
     def _sync_blocker(self, m: Measurement) -> str | None:
         """Why a lost mount shouldn't be synced to this solve, or None if it's believable."""
         if not self.mount.is_connected():
@@ -697,7 +819,8 @@ class Controller:
             # How far the main scope shifts relative to the guide scope across a meridian flip.
             msg += f", {dist(other):.1f}' from the other pier side's"
         elif side != "any":
-            msg += "; calibrate once on the other side of the meridian too"
+            msg += ("; it serves the other side of the meridian too (calibrate there as well only "
+                    "if gotos miss after a flip)")
         if off_image:
             msg += " - outside the guide frame; works, but check the guide scope is roughly aligned"
         self._set("calibrated", msg)

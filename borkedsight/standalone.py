@@ -51,11 +51,21 @@ class Standalone:
         """Keep the mount connected and set up, retrying while it's off or unplugged."""
         last = None
         delay = RETRY_S
+        held = False        # a client switched the mount off on purpose: leave it off
         while True:
             if self.ready and self._mount_connection() != self._setup_connection:
                 log.info("Standalone: the mount reconnected; setting it up again")
                 self.ready = False
-            if self.mount.reachable() and not (self.ready and self.mount.is_connected()):
+            if (self.ready and not self.mount.is_connected()
+                    and getattr(self.mount, "disconnected_by_client", lambda: False)()):
+                # E.g. Disconnect in Ekos at the end of the night: reconnecting and unparking
+                # it would undo that.
+                log.info("Standalone: %s was disconnected by another program; not reconnecting "
+                         "it until it's connected again or BorkedSight restarts", self.mount.device)
+                self.ready, held, last = False, True, None
+            if held and self.mount.is_connected():
+                held = False                    # connected again (Ekos): set it up, unpark it
+            if not held and self.mount.reachable() and not (self.ready and self.mount.is_connected()):
                 try:
                     await self.setup_mount()
                     msg = f"{self.mount.device} ready"

@@ -111,6 +111,13 @@ class Mount:
         p = self._prop("CONNECTION")
         return bool(p and p.elements.get("CONNECT"))
 
+    def disconnected_by_client(self) -> bool:
+        """Switched off through CONNECTION by some client (Ekos, the INDI control panel)
+        while the driver kept running. Not after a driver restart (a fresh definition, never
+        updated) or a failed connection (Alert)."""
+        p = self._prop("CONNECTION")
+        return bool(p and not p.elements.get("CONNECT") and p.generation > 0 and p.state != ALERT)
+
     def reachable(self) -> bool:
         """Worth trying to set up: the INDI server is up."""
         return self.client.connected
@@ -129,7 +136,27 @@ class Mount:
                 log.warning("No GPS: %s", e)
         await self.resolve()
         if unpark:
+            await self._wait_for_park_state()
             await self.unpark()
+
+    PARK_WAIT_S = 10.0      # for the driver to define TELESCOPE_PARK at all
+    PARK_SETTLE_S = 2.0     # then for it to report the real park state
+
+    async def _wait_for_park_state(self) -> None:
+        """On connecting, drivers define TELESCOPE_PARK a little after the coordinates, holding
+        a placeholder (whatever it was before, or neither switch on), then send the real state
+        from their park data in an update (EQMod: ~40 ms later). Deciding on the placeholder
+        would leave a parked mount parked."""
+        try:
+            await self.client.wait_for(lambda: self._prop("TELESCOPE_PARK") is not None, self.PARK_WAIT_S)
+        except asyncio.TimeoutError:
+            log.info("%s has no TELESCOPE_PARK: nothing to unpark", self.device)
+            return
+        try:
+            await self.client.wait_for(
+                lambda: (p := self._prop("TELESCOPE_PARK")) is None or p.generation > 0, self.PARK_SETTLE_S)
+        except asyncio.TimeoutError:
+            pass                # no update since it was defined: the definition is the real state
 
     async def follow_gps(self, gps: str) -> None:
         """Connect the INDI GPS driver and make the mount snoop its location and time."""

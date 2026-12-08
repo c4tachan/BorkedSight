@@ -77,6 +77,8 @@
     <h2>Actions</h2>
     <div class="buttons">
       <button id="unpark" class="wide" hidden onclick="act('unpark')">Unpark mount</button>
+      <button id="align" class="wide" hidden
+              onclick="if(confirm('The handset will slew to its alignment stars (another one each time a star cannot be solved). Is the scope clear to move anywhere above the horizon?')) act('align')">Align handset</button>
       <button onclick="act('center')">Center target</button>
       <button onclick="act('solve')">Solve here</button>
       <button class="danger" onclick="act('abort')">Abort / stop mount</button>
@@ -188,7 +190,7 @@ async function refresh() {
   const sides = Object.keys(s.boresights || {}).filter(k => k !== 'any');
   $('bore').textContent = B
     ? `(${B.x.toFixed(1)}, ${B.y.toFixed(1)}) on ${B.width}×${B.height}${B.reference ? ' – ' + B.reference : ''}`
-      + (B.borrowed ? ` – borrowed${B.pier ? ' from pier ' + B.pier : ''}: calibrate on this side` : '')
+      + (B.borrowed ? ` – from pier ${B.pier || 'other side'} (fine unless gotos here miss)` : '')
       + (sides.length ? ` (calibrated: ${sides.join(', ')})` : '')
     : 'not calibrated (using image center)';
   const L = s.last;
@@ -200,6 +202,8 @@ async function refresh() {
     ? `mount: ${i.mount || '?'}${s.parked ? ' <span class="err">(parked)</span>' : ''}<br>camera: ${i.camera || '?'}`
     : '<span class="err">INDI server not connected</span>';
   $('unpark').hidden = s.parked !== true;
+  $('align').hidden = !s.can_align;
+  $('align').textContent = `Align handset (${s.align_method || 'Easy'})`;
   fillRates(s.slew_rates || []);
   $('log').textContent = (s.events || []).slice().reverse()
     .map(e => new Date(e.t * 1000).toLocaleTimeString() + '  ' + e.msg).join('\n');

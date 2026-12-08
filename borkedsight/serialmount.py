@@ -26,13 +26,32 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from .coords import norm_hours, parse_sexagesimal
+from .coords import alt_az, julian_date, norm_hours, parse_sexagesimal
 from .devices import DeviceError
 
 log = logging.getLogger(__name__)
 
 SLEW_RATES = ["GUIDE", "CENTERING", "FIND", "MAX"]          # slowest first, like INDI's list
 RATE_COMMANDS = {"GUIDE": ":RG#", "CENTERING": ":RC#", "FIND": ":RM#", "MAX": ":RS#"}
+# Handset alignment (align()): screen words that mean it waits for ENTER, words that mean
+# it asks for the home position, and how many ENTERs an alignment may take.
+PROMPT_WORDS = ("enter", "center", "centre")     # not "select": the main menu says "Select Item"
+HOME_WORDS = ("home", "level", "north", "put the telescop")   # 43Eg: "AltAz Align" / "Put the telescop"
+# (:ED# shows only the first 16 characters, so its "...in home position, press ENTER" is never seen)
+MAX_ALIGN_ENTERS = 6
+SCREEN_TRIES = 5             # :ED# replies missed in a row before giving up on the handset
+SCROLL_DOWN = 68             # :EK68# (MyScope's "Scroll list" sends it): at an alignment star, pick another
+MAX_ALIGN_SKIPS = 4          # alignment stars in a row that may be passed over before giving up
+# Stars each Setup > Align method aligns on, to tell "done" from "one star of two" by :GW#.
+ALIGN_STARS = {"easy": 2, "one star": 1, "two star": 2}
+MENU_START_S = 1.5           # how long :ES may take to leave the main menu before it counts as ignored
+# Nudges (nudge_altaz): first guesses of each rate's speed in axis degrees per second, for
+# :Mn# (altitude) and :Me# (azimuth; a bench test saw :Me# lower the azimuth). Learned from
+# the handset's own alt/az after every nudge, sign included.
+NUDGE_GUESS = {"GUIDE": 0.008, "CENTERING": 0.07, "FIND": 0.5, "MAX": 2.0}
+NUDGE_MAX_S = 6.0            # pick the slowest rate that gets there within this
+NUDGE_MIN_S = 0.3            # shorter pulses than this are too ragged to bother with
+NUDGE_RESTORE_RATE = "FIND"  # the rate left after a nudge when the one before it is unknown
 FAILURES_TO_DISCONNECT = 3
 REBOOT_FAILURES = 2          # missed polls in a row, then answers: maybe power-cycled
 HIGH_PRECISION_RA = re.compile(r"\d\d:\d\d:\d\d")
@@ -274,7 +293,10 @@ class SerialLx200Mount:
         self._status_time = 0.0
         self._slewing = False                 # a goto of ours is under way
         self._handset_slewing = False         # :D# says it's slewing (e.g. a goto from the keypad)
+        # Learned nudge speeds, axis degrees per second of :Mn# ("alt") / :Me# ("az") per rate.
+        self._nudge_rate: dict[tuple[str, str], float] = {}
         self._stops = 0                       # stops sent out of turn; cancels queued starts
+        self._rate_name: str | None = None    # the slew rate last set (the handset can't be asked)
         self.connections = 0                  # handshakes so far: a change means set it up again
         self._gps_warned = False
         self._task: asyncio.Task | None = None
@@ -354,6 +376,7 @@ class SerialLx200Mount:
         self.device = f"{self.product} {self.firmware}" if self.firmware else self.product
         self._failures = 0
         await self._refresh_position()        # so a position is there as soon as we're connected
+        self._rate_name = None                # maybe power-cycled: back at its own default
         self.connections += 1
         self._connected = True
         self._connected_event.set()
@@ -632,6 +655,7 @@ class SerialLx200Mount:
     async def set_slew_rate_name(self, name: str) -> None:
         if name in RATE_COMMANDS and self._connected:
             await self._query(RATE_COMMANDS[name], NONE)
+            self._rate_name = name
 
     async def set_slew_rate(self, fraction: float) -> None:
         idx = round(max(0.0, min(1.0, fraction)) * (len(SLEW_RATES) - 1))
@@ -669,6 +693,91 @@ class SerialLx200Mount:
         await self._read_status()
         await self._refresh_position()
 
+    def _nudge_speed(self, axis: str, rate: str) -> float:
+        """Axis degrees per second that :Mn# (alt) or :Me# (az) moves at this rate."""
+        learned = self._nudge_rate.get((axis, rate))
+        return learned if learned else NUDGE_GUESS[rate] * (-1.0 if axis == "az" else 1.0)
+
+    def _tracking_drift(self, pos: tuple[float, float] | None, jd0: float, jd1: float) -> tuple[float, float]:
+        """How far sidereal tracking alone turns the alt and az axes of an alt-az mount that
+        tracks pos (RA h, Dec deg) from jd0 to jd1; (0, 0) if it isn't tracking or that's unknown.
+        At the guide rate tracking is as fast as a nudge, so it mustn't count as the nudge's."""
+        if not (self._tracking and self.is_altaz()) or self._site is None or pos is None or pos == (0.0, 0.0):
+            return 0.0, 0.0
+        alt0, az0 = alt_az(*pos, *self._site, jd0)
+        alt1, az1 = alt_az(*pos, *self._site, jd1)
+        return alt1 - alt0, (az1 - az0 + 180.0) % 360.0 - 180.0
+
+    async def nudge_altaz(self, d_alt: float, d_az: float) -> tuple[float, float]:
+        """Move about d_alt / d_az axis degrees (azimuth from north through east) with timed
+        :Mn/s/e/w# pulses, as the arrow keys would - so it also works at a handset alignment
+        prompt, where a goto would end the alignment. Returns how far the handset says it
+        moved, and learns each axis's speed and direction at the rate used from that.
+
+        Raises DeviceError if the handset didn't move at all."""
+        await self.resolve()
+        rate = SLEW_RATES[-1]
+        for r in SLEW_RATES:                       # the slowest that gets there in NUDGE_MAX_S
+            if max(abs(d_alt) / abs(self._nudge_speed("alt", r)),
+                   abs(d_az) / abs(self._nudge_speed("az", r))) <= NUDGE_MAX_S:
+                rate = r
+                break
+        plan: dict[str, tuple[str, float, float]] = {}       # axis -> (direction, seconds, sign)
+        for axis, delta in (("alt", d_alt), ("az", d_az)):
+            speed = self._nudge_speed(axis, rate)
+            secs = min(abs(delta) / abs(speed), NUDGE_MAX_S)
+            if secs < NUDGE_MIN_S:
+                continue
+            plus, minus = ("n", "s") if axis == "alt" else ("e", "w")
+            forward = (delta > 0) == (speed > 0)
+            plan[axis] = (plus if forward else minus, secs, 1.0 if forward else -1.0)
+        if not plan:
+            return 0.0, 0.0
+        before = await self.altaz()
+        jd_before, tracked = julian_date(), self._pos
+        restore = self._rate_name or NUDGE_RESTORE_RATE
+        await self.set_slew_rate_name(rate)
+        log.info("Mount: nudging alt %+.3f az %+.3f deg at %s (%s)", d_alt, d_az, rate,
+                 ", ".join(f":M{d}# {s:.1f} s" for d, s, _ in plan.values()))
+        # A stop drops the starts still queued (see move()), but this nudge's own stops mustn't:
+        # a short pulse's stop can go out while the other axis's start waits behind a poll.
+        # A stop from elsewhere (an app arrow, an abort) still drops them.
+        stops, own = self._stops, 0
+
+        async def pulse(direction: str, secs: float) -> None:
+            nonlocal own
+            if not self._connected:
+                raise DeviceError("mount not connected")
+            await self._query(f":M{direction}#", NONE, cancelled=lambda: self._stops - own != stops)
+            try:
+                await asyncio.sleep(secs)
+            finally:
+                sent = self._stops
+                self._send_now(f":Q{direction}#")
+                own += self._stops - sent
+
+        await asyncio.gather(*(pulse(d, s) for d, s, _ in plan.values()))
+        await asyncio.sleep(0.5)                   # let the motors run down
+        if restore != rate:                        # leave the keypad arrows at a usable speed
+            await self.set_slew_rate_name(restore)
+        after = await self.altaz()
+        if before is None or after is None:
+            return 0.0, 0.0
+        drift_alt, drift_az = self._tracking_drift(tracked, jd_before, julian_date())
+        moved = {"alt": after[0] - before[0] - drift_alt,
+                 "az": (after[1] - before[1] - drift_az + 180.0) % 360.0 - 180.0}
+        expected = sum(abs(self._nudge_speed(a, rate)) * s for a, (_, s, _) in plan.items())
+        if expected > 0.02 and sum(abs(moved[a]) for a in plan) < 0.2 * expected:
+            raise DeviceError(f"the handset didn't move for a nudge at {rate} "
+                              f"(alt {moved['alt']:+.3f}, az {moved['az']:+.3f} deg)")
+        for axis, (_, secs, sign) in plan.items():
+            speed = moved[axis] / (secs * sign)
+            guess = NUDGE_GUESS[rate]
+            if guess / 10 <= abs(speed) <= guess * 10:
+                self._nudge_rate[(axis, rate)] = speed
+        log.info("Mount: the nudge moved alt %+.3f az %+.3f deg", moved["alt"], moved["az"])
+        return moved["alt"], moved["az"]
+
     async def screen(self) -> tuple[str, str] | None:
         """The two 16-character lines on the handset's display (:ED#)."""
         await self.resolve()
@@ -678,11 +787,218 @@ class SerialLx200Mount:
         text = reply.rstrip("#")[1:]                         # 1st byte varies (cursor/state?)
         return text[:16].rstrip(), text[16:32].strip()
 
+    async def _screen_patiently(self, tries: int = SCREEN_TRIES) -> tuple[str, str] | None:
+        """screen(), asking again after a missed reply: the 43Eg sometimes doesn't answer
+        :ED# while it slews. None only if it misses `tries` in a row."""
+        for attempt in range(tries):
+            if attempt:
+                log.info("Mount: the handset didn't show its screen; asking again (%d/%d)", attempt + 1, tries)
+                await asyncio.sleep(self.poll_s)
+            screen = await self.screen()
+            if screen is not None:
+                return screen
+        return None
+
     async def press_key(self, code: int) -> None:
         """Press a handset key (:EK<code>#): 13 Enter, 9 Mode, 48-57 digits 0-9."""
         await self.resolve()
         log.info("Mount: pressing handset key %d", code)
         await self._query(f":EK{int(code)}#", NONE)
+
+    # The handset's menu, as MyScope reads it. :EQ<addr># is undocumented: it returns
+    # "<next sibling> <first child or 0> <name>#" for the menu item stored at addr (sibling
+    # lists are circular; :EQ0# is the first top-level item). :ES<addr># runs that item, as if
+    # it had been picked from the menu; the handset ignores it until it is past its startup
+    # prompt. Addresses differ between firmware versions, so look them up, never hard-code them.
+
+    async def main_menu(self, confirm: int = 3, max_presses: int = 15) -> tuple[str, str]:
+        """Press MODE until the screen stops changing: that is the main menu. Returns the
+        screen. MODE also cancels whatever the handset was doing (an alignment, a goto)."""
+        await self.resolve()
+        log.info("Mount: backing the handset out to its main menu")
+        before = await self._screen_patiently()
+        same = 0
+        for _ in range(max_presses):
+            if before is None:
+                break
+            await self._query(":EK9#", NONE)
+            after = await self._screen_patiently()
+            same = same + 1 if after == before else 0
+            if same >= confirm:
+                return after
+            before = after
+        raise DeviceError("the handset's screen never settled on its main menu"
+                          if before is not None else "the handset didn't show its screen")
+
+    async def menu_item(self, address: int) -> tuple[int, int, str]:
+        """(next sibling, first child or 0, name) of the menu item at address."""
+        await self.resolve()
+        reply = await self._query(f":EQ{int(address)}#", HASH)
+        m = re.match(r"\s*(\d+) (\d+) (.*)#$", reply or "", re.S)
+        if not m:
+            raise DeviceError(f"the handset didn't describe menu item {address} ({reply!r})")
+        return int(m.group(1)), int(m.group(2)), m.group(3).strip()
+
+    async def menu_children(self, first: int = 0) -> list[tuple[int, int, str]]:
+        """The items of one menu level as (address, first child, name), starting from its
+        first item (0: the top level)."""
+        items: list[tuple[int, int, str]] = []
+        first_reply = None
+        seen, address = set(), first
+        while address not in seen and len(items) < 100:
+            seen.add(address)
+            reply = await self.menu_item(address)
+            if reply == first_reply:                   # :EQ0#'s item again, at its real address
+                items[0] = (address, reply[1], reply[2])
+                break
+            first_reply = first_reply or reply
+            items.append((address, reply[1], reply[2]))
+            address = reply[0]
+        return items
+
+    async def find_menu(self, *path: str) -> int:
+        """The address of a menu item by its names from the top, e.g. ("Setup", "Align",
+        "One Star"); names are matched ignoring case."""
+        first = 0
+        address = None
+        for depth, want in enumerate(path):
+            if depth and not first:
+                raise DeviceError(f"handset menu {' > '.join(path[:depth])} has no sub-menu")
+            items = await self.menu_children(first)
+            match = [it for it in items if it[2].lower() == want.lower()]
+            if not match:
+                names = ", ".join(it[2] for it in items)
+                raise DeviceError(f"no {want!r} in the handset menu {' > '.join(path[:depth]) or '(top)'}"
+                                  f" (it has {names})")
+            address, first, _ = match[0]
+        if address is None:
+            raise ValueError("no menu path given")
+        return address
+
+    async def run_menu(self, *path: str) -> tuple[str, str]:
+        """Run a handset menu item, e.g. run_menu("Event", "Moonset"), and return the screen
+        it leaves. Backs the handset out to its main menu first (which cancels what it was
+        doing). Items that move the scope (Align, Park, ...) move it."""
+        address = await self.find_menu(*path)
+        menu = await self.main_menu()
+        log.info("Mount: running handset menu %s (%d)", " > ".join(path), address)
+        await self._query(f":ES{address}#", NONE)
+        deadline = time.monotonic() + MENU_START_S
+        while True:
+            screen = await self._screen_patiently()
+            if screen is None:
+                raise DeviceError("the handset didn't show its screen")
+            if screen != menu:
+                return screen
+            if time.monotonic() >= deadline:           # it may just be slow to redraw; then not
+                raise DeviceError(f"the handset ignored the request to run {' > '.join(path)}")
+            await asyncio.sleep(self.poll_s)
+
+    async def _aligned_stars(self) -> int:
+        """:GW#'s third character: 0 = not aligned, 1/2/3 = stars aligned on so far."""
+        await self._read_status()
+        # isdecimal, not isdigit: a garbled reply's latin-1 "²" is a digit that int() refuses
+        return int(self._aligned) if self._aligned and self._aligned.isdecimal() else 0
+
+    async def align(self, method: str = "Easy", progress=None, at_star=None) -> str:
+        """Run the handset's own alignment (Setup > Align > method) and answer its prompts.
+
+        The handset picks the stars (Easy) and slews to each. The screens are read by
+        keywords and every new one is reported through progress(text). At each star prompt
+        at_star(text), if given, is awaited first (to solve, and center the star with
+        nudge_altaz); if it returns False (it couldn't see the sky there), Scroll Down asks the
+        handset for another star, otherwise ENTER accepts this one. Without at_star, ENTER
+        is pressed where the handset stopped, so the alignment is only as good as the start
+        position (level, facing north).
+
+        Returns the final screen. Raises DeviceError if the handset reports a failure, asks
+        for something this can't answer, or doesn't finish within align_timeout_s.
+        """
+        say = progress or (lambda text: None)
+        settle = float(self.cfg.get("align_prompt_s", 3.0))
+        timeout = float(self.cfg.get("align_timeout_s", 600))
+        await self.resolve()
+        needed = ALIGN_STARS.get(method.strip().lower())       # None: a method not known here
+        screen = await self.run_menu("Setup", "Align", method)
+        # Starting an alignment should drop the old one; if :GW# still counts stars from it,
+        # it can't tell this alignment's progress, so only "Successful" will do.
+        base = await self._aligned_stars()
+
+        async def finished() -> bool:
+            stars = await self._aligned_stars()
+            return stars > base and (needed is None or stars >= needed)
+
+        async def done(text: str) -> str:
+            await self._read_status()
+            await self._refresh_position()
+            return text
+
+        deadline = time.monotonic() + timeout
+        enters = skips = 0
+        last = None
+        words = ""                   # everything shown since the last ENTER or motion
+        still_since = time.monotonic()
+        while True:
+            text = " ".join(t for t in screen if t)
+            if text != last:
+                say(text)
+                last = text
+            low = text.lower()
+            if "success" in low:
+                return await done(text)
+            if "fail" in low or "error" in low:
+                raise DeviceError(f"the handset's alignment failed: {text}")
+            if time.monotonic() > deadline:
+                raise DeviceError(f"the alignment didn't finish within {timeout:.0f} s; the handset shows {text!r}")
+            moving = _slew_state(await self._query(":D#", HASH))
+            if moving or "slewing" in low:
+                words, still_since = "", time.monotonic()
+            elif moving is None:
+                pass                 # no answer to :D#: don't take that for "stopped"; look again
+            elif "select item" in low:
+                # Back at the menu: it may have shown "Successful" between two of our looks -
+                # but MODE on the keypad (or a dropped alignment) lands here too, even before
+                # the first ENTER (otherwise that would wait out align_timeout_s).
+                if await finished():
+                    return await done(text)
+                raise DeviceError(f"the handset went back to its menu ({text!r}) without finishing the "
+                                  f"alignment (cancelled on the handset?)")
+            elif enters and not base and needed and await finished():
+                return await done(text)     # aligned on every star by its own account
+            else:
+                words += " " + low
+                if time.monotonic() - still_since >= settle and any(w in words for w in PROMPT_WORDS + HOME_WORDS):
+                    if any(w in words for w in HOME_WORDS):
+                        where = await self.altaz()
+                        if where is None or abs(where[0]) > 0.5 or min(where[1], 360 - where[1]) > 0.5:
+                            raise DeviceError(f"the handset asks for its home position ({text!r}) but the "
+                                              f"scope has moved since power-up; answer it on the handset")
+                    elif at_star is not None and await at_star(text) is False:
+                        skips += 1
+                        if skips > MAX_ALIGN_SKIPS:
+                            raise DeviceError(f"couldn't see the sky at {MAX_ALIGN_SKIPS + 1} alignment stars "
+                                              f"in a row ({text!r}); finish it on the handset")
+                        log.info("Mount: alignment prompt %r: asking the handset for another star", text)
+                        await self._query(f":EK{SCROLL_DOWN}#", NONE)
+                        words, still_since = "", time.monotonic()
+                        await asyncio.sleep(self.poll_s)
+                        screen = await self._screen_patiently()
+                        if screen is None:
+                            raise DeviceError("the handset stopped showing its screen during the alignment")
+                        continue
+                    skips = 0
+                    enters += 1
+                    if enters > MAX_ALIGN_ENTERS:
+                        raise DeviceError(f"the alignment is still asking after {MAX_ALIGN_ENTERS} ENTERs "
+                                          f"({text!r}); finish it on the handset")
+                    log.info("Mount: alignment prompt %r: pressing ENTER", text)
+                    await self._query(":EK13#", NONE)
+                    words, still_since = "", time.monotonic()
+            await asyncio.sleep(self.poll_s)
+            screen = await self._screen_patiently()
+            if screen is None:
+                raise DeviceError(f"the handset stopped showing its screen during the alignment "
+                                  f"(no reply {SCREEN_TRIES} times running; it last showed {text!r})")
 
 
 def make_mount(indi, cfg: dict):

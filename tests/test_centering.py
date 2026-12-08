@@ -9,7 +9,8 @@ from pathlib import Path
 
 from borkedsight.centering import Controller
 from borkedsight.config import load_config
-from borkedsight.coords import (clamp_dec, j2000_to_jnow, jnow_to_j2000, lst_hours, norm_hours,
+from borkedsight.devices import DeviceError
+from borkedsight.coords import (alt_az, clamp_dec, j2000_to_jnow, jnow_to_j2000, lst_hours, norm_hours,
                                 separation_deg)
 from borkedsight.solver import SolveError, SolveResult
 from borkedsight.wcs import TanWcs
@@ -46,6 +47,7 @@ class SimMount:
         self.connected = True
         self.observer = None        # (lat, east long)
         self.ignores_sync = False
+        self.altaz = True           # False: equatorial (on a wedge)
 
     def truth(self):
         return norm_hours(self.belief[0] + self.error[0]), clamp_dec(self.belief[1] + self.error[1])
@@ -58,6 +60,9 @@ class SimMount:
 
     def pier_side(self):
         return self.pier
+
+    def is_altaz(self):
+        return self.altaz
 
     def site(self):
         return self.observer
@@ -374,6 +379,173 @@ class CenteringTests(unittest.TestCase):
             return ctl
         with mock.patch("borkedsight.centering.SYNC_VERIFY_S", 0.05):
             return asyncio.run(scenario())
+
+    # ---- handset alignment
+
+    def test_align_runs_the_handset_alignment_then_measures_the_offset(self):
+        self.lose_mount()
+        mount = self.mount
+        calls = []
+
+        async def align(method, progress, at_star):
+            calls.append(method)
+            progress("Center Vega Press ENTER")
+            await at_star("Center Vega Press ENTER")
+            progress("Alignment Successful")
+            # Aligned, but only as well as the start position: 0.4 deg off in Dec.
+            truth = mount.truth()
+            mount.belief, mount.error = (truth[0], truth[1] + 0.4), (0.0, -0.4)
+            return "Alignment Successful"
+        mount.align = align
+
+        async def scenario():
+            ctl = self.make_controller()
+            self.assertTrue(ctl.status()["can_align"])
+            ctl.offsets["west"] = (1.0, 1.0)              # from before: meaningless afterwards
+            self.assertIsNone(ctl.align())
+            await self.finish(ctl)
+            return ctl
+        ctl = asyncio.run(scenario())
+        self.assertEqual(calls, ["Easy"])
+        self.assertEqual(ctl.state, "aligned")
+        # 0.4 deg, plus the uncalibrated guide scope's own misalignment (TRUE_BORESIGHT)
+        self.assertRegex(ctl.detail, r"handset aligned; 0\.[34]\d deg off")
+        self.assertIn("west", ctl.offsets)
+        self.assertNotEqual(ctl.offsets["west"], (1.0, 1.0))
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("handset: Center Vega" in m for m in msgs))
+        self.assertTrue(any(m.startswith("Alignment star 1: scope at") for m in msgs))
+
+    def _nudgeable_mount(self):
+        """The handset has just slewed to where it thinks an alignment star is; nudges move
+        the scope in alt/az like the real nudge_altaz. Returns (star, nudges)."""
+        mount = self.mount
+        mount.observer = (45.0, -93.0)
+        star = (norm_hours(lst_hours(-93.0) + 1.0), 40.0)
+        mount.belief = star
+        mount.error = (0.15, -1.5)                           # a rough start position
+        nudges = []
+
+        async def nudge_altaz(d_alt, d_az):
+            nudges.append((d_alt, d_az))
+            alt, az = alt_az(*mount.truth(), *mount.observer)
+            alt, az, lat = math.radians(alt + d_alt), math.radians(az + d_az), math.radians(45.0)
+            dec = math.asin(math.sin(alt) * math.sin(lat) + math.cos(alt) * math.cos(lat) * math.cos(az))
+            ha = math.atan2(-math.sin(az) * math.cos(alt),
+                            math.cos(lat) * math.sin(alt) - math.sin(lat) * math.cos(alt) * math.cos(az))
+            mount.point_truly_at(norm_hours(lst_hours(-93.0) - math.degrees(ha) / 15.0), math.degrees(dec))
+            return d_alt, d_az
+        mount.nudge_altaz = nudge_altaz
+        return star, nudges
+
+    def test_align_centers_each_star_with_nudges(self):
+        star, nudges = self._nudgeable_mount()
+        answers = []
+
+        async def align(method, progress, at_star):
+            answers.append(await at_star("Ctr. VEGA Press ENTER"))
+            return "Alignment Successful"
+        self.mount.align = align
+
+        async def scenario():
+            ctl = self.make_controller()
+            self.assertIsNone(ctl.align())
+            await self.finish(ctl)
+            return ctl
+        ctl = asyncio.run(scenario())
+        self.assertEqual(answers, [True])                     # ENTER, not another star
+        self.assertGreaterEqual(len(nudges), 1)
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any(m.startswith("Alignment star 1: the scope is 2.5") for m in msgs), msgs)
+        self.assertTrue(any(m.startswith("Alignment star 1: centered") for m in msgs), msgs)
+
+    def test_align_asks_for_another_star_when_the_solve_fails(self):
+        self._nudgeable_mount()
+        answers = []
+
+        async def align(method, progress, at_star):
+            answers.append(await at_star("Ctr. CAPELLA Press ENTER"))     # behind a tree
+            answers.append(await at_star("Ctr. VEGA Press ENTER"))
+            return "Alignment Successful"
+        self.mount.align = align
+        real_solve, calls = self.solver.solve, []
+
+        async def solve(path, hint):
+            calls.append(hint)
+            if len(calls) <= 4:                       # both exposures, hinted and whole sky
+                raise SolveError("No solution found!")
+            return await real_solve(path, hint)
+        self.solver.solve = solve
+
+        async def scenario():
+            ctl = self.make_controller()
+            self.assertIsNone(ctl.align())
+            await self.finish(ctl)
+            return ctl
+        ctl = asyncio.run(scenario())
+        self.assertEqual(answers, [False, True])
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("not solved" in m and "another star" in m for m in msgs), msgs)
+
+    def test_align_does_not_nudge_an_equatorial_mount(self):
+        _, nudges = self._nudgeable_mount()
+        self.mount.altaz = False
+        answers = []
+
+        async def align(method, progress, at_star):
+            answers.append(await at_star("Ctr. VEGA Press ENTER"))
+            return "Alignment Successful"
+        self.mount.align = align
+
+        async def scenario():
+            ctl = self.make_controller()
+            self.assertIsNone(ctl.align())
+            await self.finish(ctl)
+            return ctl
+        ctl = asyncio.run(scenario())
+        self.assertEqual(answers, [True])
+        self.assertEqual(nudges, [])
+        self.assertTrue(any("equatorial" in e["msg"] for e in ctl.events))
+
+    def test_align_that_never_starts_keeps_the_offsets(self):
+        async def align(method, progress, at_star):
+            raise DeviceError("no 'Two Star' in the handset menu Setup > Align")
+        self.mount.align = align
+
+        async def scenario():
+            ctl = self.make_controller()
+            ctl.offsets["west"] = (0.01, 0.2)
+            self.assertIsNone(ctl.align("Two Star"))
+            await asyncio.wait({ctl._task}, timeout=5)
+            return ctl
+        ctl = asyncio.run(scenario())
+        self.assertEqual(ctl.offsets, {"west": (0.01, 0.2)})
+
+    def test_arrow_press_during_an_alignment_solve_leaves_it_idle(self):
+        self._nudgeable_mount()
+
+        async def align(method, progress, at_star):
+            progress("Ctr. VEGA Press ENTER")
+            await at_star("Ctr. VEGA Press ENTER")
+            return "Alignment Successful"
+        self.mount.align = align
+
+        async def scenario():
+            ctl = self.make_controller(camera=SimCamera(delay=1.0))
+            self.assertIsNone(ctl.align())
+            await self._wait_exposing(ctl, "aligning")
+            await ctl.manual_move("e", True)
+            await ctl.manual_move("e", False)
+            await asyncio.wait({ctl._task}, timeout=5)
+            return ctl
+        ctl = asyncio.run(scenario())
+        self.assertEqual(ctl.state, "idle")
+        self.assertIn("manual move", ctl.detail)
+
+    def test_align_needs_a_serial_handset(self):
+        ctl = self.make_controller()
+        self.assertFalse(ctl.status()["can_align"])
+        self.assertIn("lx200-serial", ctl.align())
 
     def test_unset_mount_is_solved_without_a_hint_and_stores_no_offset(self):
         self.lose_mount()
@@ -796,7 +968,7 @@ class CenteringTests(unittest.TestCase):
             ctl.calibrate(star, "west star")
             await self.finish(ctl)
             self.assertIn("for pier west", ctl.detail)
-            self.assertIn("calibrate once on the other side", ctl.detail)
+            self.assertIn("serves the other side of the meridian too", ctl.detail)
 
             # Flip: the east side borrows the west calibration until calibrated itself...
             self.mount.pier = "east"

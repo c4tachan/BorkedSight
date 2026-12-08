@@ -31,12 +31,15 @@ BorkedSight drives an INDI setup that something else has started. Today that's t
 your StellarMate/Ekos equipment profile:
 
 * `indiserver` running with the mount and guide-camera drivers
-* the mount connected and unparked, with site location and time set (Ekos does this when it
-  connects; if the mount is still parked, the web page shows an **Unpark mount** button)
+* the mount's site location and time set (Ekos does this when it connects the mount)
 * ASTAP with a star database (see below)
 
-BorkedSight connects the guide camera itself and reconnects it if the driver hangs or
-crashes.
+BorkedSight connects the mount at startup, again whenever it drops off (a driver restart or
+a power cycle), and unparks it each time. A mount you disconnect on purpose (Disconnect in
+Ekos) is left alone until it's connected again or BorkedSight restarts. Set `standalone.connect_mount` or `standalone.unpark` to
+`false` to leave that to Ekos; if the mount is then still parked, the web page shows an
+**Unpark mount** button. It connects the guide camera itself too, and reconnects it if the
+driver hangs or crashes.
 
 ## Install (example: StellarMate)
 
@@ -140,12 +143,13 @@ sudo reboot
   failed to solve SV905C colour frames that current versions solve. On a Zero 2 W a solve
   takes about 0.35-0.7 s with D05, and everything together peaks around 230 of 460 MB RAM.
 
-The `standalone` settings (all off unless set in `config.json`):
+The `standalone` settings (`connect_mount` and `unpark` are on by default, the rest off
+unless set in `config.json`):
 
 | Key | Meaning |
 |---|---|
 | `connect_mount` | Connect the mount at startup and again after a power cycle |
-| `unpark` | Unpark it once connected |
+| `unpark` | Unpark it each time it's connected |
 | `gps_device` | INDI GPS device the mount takes location and time from (`"GPSD"`) |
 | `app_site_time` | Pass the app's location and time to the mount |
 | `system_time` | Send the Pi's clock and time zone to the mount when it's set up, if the clock is synchronised |
@@ -211,6 +215,39 @@ A GPS can't feed the handset directly the way it feeds INDI mounts. It sets the 
 through chrony, and `standalone.system_time` passes that on. The handset has no park, so
 `unpark` does nothing. Stop and the app's arrow keys work as usual.
 
+#### Aligning the handset from the web page
+
+An unaligned Autostar reports RA 0, Dec 0 and won't take syncs. **Align handset (Easy)** on
+the web page runs the handset's own Easy alignment: it backs the handset out to its main
+menu (pressing MODE until the screen stops changing, which also gets it past "Press 0 to
+Align"), starts Setup > Align > Easy and waits out each slew. Switch on with the tube level
+and pointing north: it answers the home-position prompt with ENTER. At each "center the
+star" prompt it plate-solves and nudges the scope with timed arrow moves (`:Mn/s/e/w#`; a
+goto would end the alignment) until the star is on the boresight, within
+`centering.tolerance_arcsec`, then presses ENTER. Where the handset thinks it points after
+its slew is taken as the star's position, so no star catalogue is needed. Each axis's speed
+and direction at each rate are learned from the handset's own alt/az after every nudge.
+If the solve fails (trees, a house, cloud), it presses Scroll Down (`:EK68#`) so the
+handset picks another star. It centers on the guide scope's boresight: calibrate it first
+(Sync on a star centered in the eyepiece) for the best alignment; uncalibrated, it centers
+on the image center and plate solving corrects the difference later. One more solve after
+the alignment starts the corrections. The handset picks the stars and slews to them on its
+own, so make sure the scope can move freely.
+
+The menu is found with two undocumented commands that the Windows program MyScope uses:
+`:EQ<address>#` describes the menu item stored there (next item, first sub-item, name;
+`:EQ0#` is the top) and `:ES<address>#` runs it. Addresses differ between firmware
+versions, so BorkedSight looks them up each time.
+
+| Key (in `mount`) | Meaning |
+|---|---|
+| `align_method` | Which Setup > Align item to run, default `"Easy"` |
+| `align_solve_stars` | Solve at each alignment star (and ask for another star when that fails), default on |
+| `align_center_stars` | Nudge each alignment star onto the boresight before ENTER, default on |
+| `align_center_iterations` | Solves per star before taking it as it is, default 5 |
+| `align_prompt_s` | How long the scope must be still (no slew, no ENTER) before a prompt on the screen is answered, default 3 s |
+| `align_timeout_s` | Give up after this long, default 600 s |
+
 ## Connect your star-chart app
 
 Add a telescope in the app's telescope-control settings:
@@ -225,7 +262,7 @@ Examples:
 * **SkySafari Plus/Pro:** Settings → Telescope → Meade LX200 Classic or Autostar, Wi-Fi,
   the IP and port above.
 
-## Calibrate once per side of the meridian
+## Calibrate the boresight
 
 1. From your star-chart app, slew to a bright star.
 2. Center it in the **main** scope (eyepiece or camera) using the app's arrow buttons or the
@@ -239,12 +276,20 @@ app's Sync to only correct the pointing offset (no solve). If the solve fails, t
 kept and the web page says the boresight wasn't calibrated.
 
 This stores the guide-image pixel the main scope looks through, in
-`~/.local/share/borkedsight/calibration.json`. Do it once with the scope pointing east and
-once pointing west: after a meridian flip gravity pulls the other way, and flexure in the
-guide-scope rings, the focuser or diagonal, or a shifting primary mirror (SCTs, Maks) moves
-the main scope relative to the guide scope, often by a few arcminutes. Each pier side keeps
-its own calibration. Until a side has been calibrated it borrows the other side's, and the
-web page says so. Calibrating the second side reports how far apart the two are.
+`~/.local/share/borkedsight/calibration.json`. One calibration serves both sides of the
+meridian; the web page notes when a side is using the other side's.
+
+On a German equatorial mount, flexure can still move the main scope relative to the guide
+scope after a meridian flip, since gravity pulls the other way (loose guide-scope rings, the
+focuser or diagonal, a shifting SCT/Mak primary mirror). If gotos on the second side miss
+by a few arcminutes, calibrate there too: each pier side keeps its own calibration, and
+calibrating the second side reports how far apart the two are.
+
+A miss of tens of arcminutes after a flip is not flexure. It means the calibration's
+reference was off on the sky, almost always because the app sends J2000 coordinates while
+`lx200.epoch` says `"jnow"` or the other way round (about 20′ in 2026). On the calibrated
+side the error cancels out; after a flip the guide camera is turned 180° on the sky and
+it doubles. Fix the epoch and calibrate again.
 
 Recalibrate only if you move or remount the guide scope, or change its camera rotation.
 Changing binning is handled automatically.
@@ -282,12 +327,13 @@ Gain and similar settings use the driver's property names. List them with
 
 | Symptom | Fix |
 |---|---|
-| After centering, the app's reticle is consistently ~0.3° off the target, mostly in RA | The app is sending J2000: set `lx200.epoch` to `"j2000"` |
+| After centering, the app's reticle is consistently ~0.3° off the target, mostly in RA | The app is sending J2000: set `lx200.epoch` to `"j2000"` (then calibrate again) |
+| Centered on one side of the meridian, but tens of arcminutes off after a flip | Same cause: the app's epoch doesn't match `lx200.epoch`. Compare a synced star's coordinates in the log ("Manual sync to ...") with its catalogue J2000 position |
 | "several cameras found" | Set `camera.device` to part of the guide camera's INDI name |
 | Solves slow or fail | Set `optics.focal_length_mm`; try a longer `camera.exposure_s`; check the ASTAP database |
 | Centering stops at about the same error each time | Raise `tolerance_arcsec` slightly, or check backlash / balance |
 | Goto refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
-| Goto refused "Mount not connected" | Connect the mount in your equipment profile / Ekos first |
+| Goto refused "Mount not connected" | Check the mount is powered and plugged in; the log's "Standalone: mount not ready" line says why connecting failed. With `standalone.connect_mount` off, connect it in Ekos |
 | Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
 | `stellarmate.local` doesn't resolve on the phone | Phones often don't support `.local` names; use the IP address (`stellarmate.lan` also works if the phone uses the router's DNS) |
 

@@ -37,7 +37,7 @@ PAGE_S = 3.0                  # long messages: time per pair of lines
 NOTICE_S = 10.0               # how long the outcome of the last command stays up when idle
 ADDRESS_S = 5.0               # how often to look up the box's IP address
 
-WORKING = ("slewing", "centering", "solving", "calibrating", "focusing")
+WORKING = ("slewing", "centering", "solving", "calibrating", "focusing", "aligning")
 DEGREE = "\N{DEGREE SIGN}"
 
 
@@ -152,6 +152,8 @@ def status_screen(ctl, indi, address: str, now: float) -> Screen:
         if state == "centered":
             off = f"{format_angle(ctl.error_arcsec)} off" if ctl.error_arcsec is not None else ""
             return Screen("CENTERED", [off, where])
+        if state == "aligned":
+            return Screen("ALIGNED", [ctl.detail])
         if state == "calibrated":            # the pixel numbers are for the web page
             return Screen("CALIBRATED", ["boresight saved", where])
         if state == "failed":

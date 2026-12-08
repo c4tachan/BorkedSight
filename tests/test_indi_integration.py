@@ -48,6 +48,9 @@ class FakeIndiServer:
         self.aborts = 0
         self.abort_clears_busy = True    # False: like drivers that keep reporting Busy
         self.parked = True
+        # >0: like EQMod on connecting, define TELESCOPE_PARK this long after the rest holding a
+        # stale "unparked", then send the real state; None: the driver can't park.
+        self.park_delay = 0.0
         self.gps_connected = False
         self.camera_connect_fails = False
         self.received = {}               # (device, property) -> last values a client sent
@@ -93,7 +96,18 @@ class FakeIndiServer:
             self.send(sw(MOUNT, "ON_COORD_SET", {"SLEW": False, "TRACK": True, "SYNC": False}))
             self.send(sw(MOUNT, "TELESCOPE_ABORT_MOTION", {"ABORT": False}, "AtMostOne"))
             self.send(sw(MOUNT, "TELESCOPE_PIER_SIDE", {"PIER_WEST": True, "PIER_EAST": False}))
-            self.send(sw(MOUNT, "TELESCOPE_PARK", {"PARK": self.parked, "UNPARK": not self.parked}))
+            if self.park_delay == 0:
+                self.send(sw(MOUNT, "TELESCOPE_PARK", {"PARK": self.parked, "UNPARK": not self.parked}))
+            elif self.park_delay is not None:
+                async def define_park_later():
+                    await asyncio.sleep(self.park_delay)
+                    self.send(sw(MOUNT, "TELESCOPE_PARK", {"PARK": False, "UNPARK": True}))   # placeholder
+                    await asyncio.sleep(0.1)
+                    self.send(f'<setSwitchVector device="{MOUNT}" name="TELESCOPE_PARK" state="Ok">'
+                              f'<oneSwitch name="PARK">{"On" if self.parked else "Off"}</oneSwitch>'
+                              f'<oneSwitch name="UNPARK">{"Off" if self.parked else "On"}</oneSwitch>'
+                              '</setSwitchVector>\n')
+                asyncio.get_running_loop().create_task(define_park_later())
             self.send(txt(MOUNT, "ACTIVE_DEVICES", {"ACTIVE_GPS": "GPS Simulator", "ACTIVE_DOME": "Dome Simulator"}))
             self.send(num(MOUNT, "GEOGRAPHIC_COORD", {"LAT": 0, "LONG": 0, "ELEV": 250}))
             self.send(txt(MOUNT, "TIME_UTC", {"UTC": "", "OFFSET": "0"}))
@@ -318,6 +332,66 @@ class IndiIntegrationTests(unittest.TestCase):
             self.assertEqual(float(site["ELEV"]), 250)                                # kept
             self.assertTrue(await mount.set_time(datetime(2026, 11, 13, 2, 15, 30, tzinfo=timezone.utc), -5))
             self.assertEqual(await received("TIME_UTC"), {"UTC": "2026-11-13T02:15:30", "OFFSET": "-5.00"})
+        self.run_scenario(0, fn)
+
+    def test_setup_unparks_when_park_is_defined_after_the_coordinates(self):
+        # EQMod defines TELESCOPE_PARK a moment after the coordinates, holding a stale value,
+        # then sends the real one: setup mustn't decide "not parked" before that.
+        async def go():
+            server = FakeIndiServer()
+            server.park_delay = 0.3
+            port = await server.start()
+            client = IndiClient("127.0.0.1", port)
+            client.start()
+            try:
+                await client.wait_for(lambda: client.get(MOUNT, "EQUATORIAL_EOD_COORD") is not None, 5)
+                self.assertIsNone(client.get(MOUNT, "TELESCOPE_PARK"))
+                await Mount(client, {"device": "EQMod"}).prepare(None, unpark=True)
+                self.assertFalse(server.parked)
+            finally:
+                await client.stop()
+                server.server.close()
+        asyncio.run(asyncio.wait_for(go(), 30))
+
+    def test_setup_of_a_mount_that_cannot_park_does_not_hang(self):
+        async def go():
+            server = FakeIndiServer()
+            server.park_delay = None
+            port = await server.start()
+            client = IndiClient("127.0.0.1", port)
+            client.start()
+            try:
+                await client.wait_for(lambda: client.get(MOUNT, "EQUATORIAL_EOD_COORD") is not None, 5)
+                mount = Mount(client, {"device": "EQMod"})
+                mount.PARK_WAIT_S = 0.2
+                await mount.prepare(None, unpark=True)
+                self.assertIsNone(mount.parked())
+            finally:
+                await client.stop()
+                server.server.close()
+        asyncio.run(asyncio.wait_for(go(), 30))
+
+    def test_disconnected_by_client_vs_driver_restart(self):
+        async def fn(server, client):
+            mount = Mount(client, {"device": "EQMod"})
+            mount.identify()
+            self.assertFalse(mount.disconnected_by_client())
+            await client.send_switch(MOUNT, "CONNECTION", "DISCONNECT")   # like Ekos's Disconnect
+            await client.wait_for(lambda: not mount.is_connected(), 5)
+            self.assertTrue(mount.disconnected_by_client())
+            # A restarted driver defines CONNECTION afresh, switched off: not on purpose.
+            server.send(f'<delProperty device="{MOUNT}"/>\n')
+            server.send(driver_info(MOUNT, 5))
+            server.send(sw(MOUNT, "CONNECTION", {"CONNECT": False, "DISCONNECT": True}))
+            await client.wait_for(lambda: client.get(MOUNT, "CONNECTION") is not None
+                                  and client.get(MOUNT, "CONNECTION").generation == 0, 5)
+            self.assertFalse(mount.disconnected_by_client())
+            # A failed connection attempt (Alert) isn't either.
+            server.send(f'<setSwitchVector device="{MOUNT}" name="CONNECTION" state="Alert">'
+                        '<oneSwitch name="CONNECT">Off</oneSwitch><oneSwitch name="DISCONNECT">On</oneSwitch>'
+                        '</setSwitchVector>\n')
+            await client.wait_for(lambda: client.get(MOUNT, "CONNECTION").state == "Alert", 5)
+            self.assertFalse(mount.disconnected_by_client())
         self.run_scenario(0, fn)
 
     def test_parked_and_unpark(self):

@@ -31,6 +31,17 @@ DEFAULTS: dict = {
         # "Solve here" syncs the mount to the solved position: a rough one-point alignment.
         # The mount still needs the right time and site. Otherwise the mount isn't synced.
         "sync_when_lost": False,
+        # "Align handset" on the web page (serial handsets only): runs the handset's own
+        # Setup > Align > align_method. At each star it plate-solves (align_solve_stars) and, with
+        # align_center_stars, nudges the star onto the boresight (centering.tolerance_arcsec, at
+        # most align_center_iterations solves) before pressing ENTER; if a solve fails it asks
+        # the handset for another star. Without solving, it presses ENTER where the handset stops.
+        "align_method": "Easy",
+        "align_solve_stars": True,
+        "align_center_stars": True,
+        "align_center_iterations": 5,
+        "align_prompt_s": 3.0,      # no slew or ENTER for this long before a prompt on the screen is answered
+        "align_timeout_s": 600,
     },
     "camera": {
         "device": "SV905",          # substring of the INDI device name
@@ -72,10 +83,12 @@ DEFAULTS: dict = {
         "sync_calibrates": True,
     },
     "web": {"host": "0.0.0.0", "port": 8095},
-    # For a box running BorkedSight on its own, with no Ekos to set up the mount.
+    # Setting the mount up. Ekos does some of this when its profile starts, but nothing
+    # guarantees the mount gets connected, and a standalone box has no Ekos at all.
     "standalone": {
-        "connect_mount": False,     # connect the mount at startup (and again after a power cycle)
-        "unpark": False,            # unpark it once connected
+        "connect_mount": True,      # connect the mount at startup (and again after a power cycle)
+        "unpark": True,             # unpark it each time it's connected
+        # The rest is for a box running BorkedSight on its own, with no Ekos.
         "gps_device": None,         # INDI GPS device the mount takes location and time from, e.g. "GPSD"
         "app_site_time": False,     # pass the star-chart app's location and time to the mount
         # Send this box's clock and time zone to the mount whenever it's set up, if the clock

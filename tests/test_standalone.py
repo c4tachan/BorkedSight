@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+from borkedsight.config import load_config
 from borkedsight.standalone import Standalone, lx200_local_to_utc
 
 
@@ -44,6 +45,16 @@ class StandaloneTests(unittest.TestCase):
         utc, off = lx200_local_to_utc("12/31/26", 23.5 * 3600, 5.0)    # 11:30 pm CDT
         self.assertEqual(utc, datetime(2027, 1, 1, 4, 30, tzinfo=timezone.utc))
         self.assertEqual(off, -5.0)
+
+    def test_mount_connected_and_unparked_by_default(self):
+        # Ekos doesn't always connect the mount, so BorkedSight does unless told not to.
+        cfg = load_config(None)["standalone"]
+        m = FakeMount()
+        s = Standalone(m, None, cfg)
+        self.assertTrue(s.manages_mount)
+        asyncio.run(s.setup_mount())
+        self.assertEqual(m.calls, [("prepare", None, True)])   # no site/time unless configured
+        self.assertFalse(Standalone(m, None, {**cfg, "connect_mount": False}).manages_mount)
 
     def test_app_values_are_opt_in(self):
         m = FakeMount()
@@ -117,6 +128,29 @@ class StandaloneTests(unittest.TestCase):
                 await asyncio.sleep(0.05)
                 task.cancel()
             self.assertEqual(m.prepared, 2)
+        asyncio.run(go())
+
+    def test_mount_disconnected_on_purpose_is_left_alone_until_connected_again(self):
+        async def go():
+            m = FakeMount()
+            m.by_client = False
+            m.disconnected_by_client = lambda: m.by_client
+            s = Standalone(m, None, {"connect_mount": True, "unpark": True})
+            with mock.patch("borkedsight.standalone.RETRY_S", 0.01):
+                task = asyncio.create_task(s.run())
+                await asyncio.sleep(0.05)
+                self.assertEqual(m.prepared, 1)
+                m.connected, m.by_client = False, True    # Disconnect in Ekos
+                await asyncio.sleep(0.05)
+                self.assertEqual(m.prepared, 1)            # not reconnected, not unparked
+                self.assertFalse(s.ready)
+                m.connected = True                         # connected again in Ekos
+                await asyncio.sleep(0.05)
+                self.assertEqual(m.prepared, 2)            # set up (and unparked) again
+                m.connected, m.by_client = False, False    # the driver restarted
+                await asyncio.sleep(0.05)
+                task.cancel()
+            self.assertGreater(m.prepared, 2)              # that one is reconnected
         asyncio.run(go())
 
     def test_clock_set_only_when_far_off(self):

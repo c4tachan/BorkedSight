@@ -12,6 +12,9 @@ Standard library only.
   python3 autostar_probe.py watch SECONDS    print alt/az every 2 s (is it tracking?)
   python3 autostar_probe.py stop             stop all motion (:Q#)
   python3 autostar_probe.py key CODE         press a key (:EK<code>#; 13 Enter, 9 Mode, 48-57 = 0-9)
+  python3 autostar_probe.py menu             press MODE until the screen stops changing (main menu)
+  python3 autostar_probe.py tree             print the handset's menu tree (:EQ<addr>#; no key presses)
+  python3 autostar_probe.py run ADDR         run a menu item by its tree address (:ES<addr>#)
   python3 autostar_probe.py raw ':GW#'       send any command and print the reply
 
 The handset gives bad answers if polled much faster than once or twice a second,
@@ -174,6 +177,56 @@ def cmd_watch(s: Autostar, seconds: float) -> None:
         print()
 
 
+def screen_text(s: Autostar) -> str:
+    """The screen without its first byte, which varies."""
+    return s.query(":ED#").decode("latin-1").rstrip("#")[1:]
+
+
+def cmd_menu(s: Autostar, confirm: int = 3, max_presses: int = 15) -> None:
+    before = screen_text(s)
+    print(f"  start     {before!r}")
+    same = 0
+    for n in range(1, max_presses + 1):
+        s.query(":EK9#", timeout=0.3)
+        after = screen_text(s)
+        same = same + 1 if after == before else 0
+        print(f"  MODE {n:2d}   {after!r}" + ("   (unchanged)" if same else ""))
+        if same >= confirm:
+            print("main menu reached")
+            return
+        before = after
+    print(f"screen never settled after {max_presses} presses")
+
+
+def cmd_tree(s: Autostar) -> None:
+    def item(addr: int):
+        raw = s.query(f":EQ{addr}#").decode("latin-1")
+        m = re.match(r"\s*(\d+) (\d+) (.*)#$", raw, re.S)
+        if not m:
+            raise ValueError(f":EQ{addr}# -> {raw!r}")
+        return int(m.group(1)), int(m.group(2)), m.group(3).strip()
+
+    def level(first: int, depth: int) -> None:
+        seen, addr, first_reply = set(), first, None
+        while addr not in seen and len(seen) < 100:
+            seen.add(addr)
+            reply = item(addr)
+            if reply == first_reply:
+                print(f"  (first top-level item is at {addr})")
+                break
+            first_reply = first_reply or reply
+            nxt, child, name = reply
+            print(f"  {addr:6d}  {'  ' * depth}{name}")
+            if child:
+                level(child, depth + 1)
+            addr = nxt
+
+    try:
+        level(0, 0)
+    except ValueError as e:              # not "bad arguments": the handset's reply was
+        print(f"menu walk stopped: {e}")
+
+
 def run(s: Autostar, args: list[str]) -> bool:
     """Run one command; False means quit."""
     if not args:
@@ -201,6 +254,13 @@ def run(s: Autostar, args: list[str]) -> bool:
             print("sent :Q# (no reply expected)")
         elif name == "key":
             print(show(s.query(f":EK{int(rest[0])}#", timeout=0.8)))
+            print("screen: " + show(s.query(":ED#")))
+        elif name == "menu":
+            cmd_menu(s)
+        elif name == "tree":
+            cmd_tree(s)
+        elif name == "run":
+            s.query(f":ES{int(rest[0])}#", timeout=0.3)
             print("screen: " + show(s.query(":ED#")))
         elif name == "raw":
             print(show(s.query(rest[0])))

@@ -86,6 +86,8 @@ class WebServer:
             await self.ctl.stop()
         elif action == "solve":
             self.ctl.solve_here()
+        elif action == "align":
+            err = self.ctl.align(str(args.get("method") or "") or None)
         elif action == "calibrate":
             ref = _coords(args) if args.get("ra") else None
             err = self.ctl.calibrate(ref, args.get("label", ""))

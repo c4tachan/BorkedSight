@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from borkedsight import solver as solver_mod
-from borkedsight.solver import FOV_HELP, AstapSolver, SolveError, image_fov_deg
+from borkedsight.solver import FOV_HELP, AstapSolver, SolveError, _astap_message, image_fov_deg
 from borkedsight.wcs import TanWcs
 
 # SV905C on a 120 mm guide scope: 960 px * 3.75 um / 120 mm
@@ -62,6 +62,16 @@ def _fits_with(*cards: str) -> bytes:
     base = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    2",
             "NAXIS1  =                 1280", "NAXIS2  =                  960"]
     return "".join(c.ljust(80) for c in base + list(cards) + ["END"]).ljust(2880).encode()
+
+
+class AstapMessageTests(unittest.TestCase):
+    def test_progress_is_left_out_of_the_failure(self):
+        out = "astap_cli\n1THREAD,4THREADS,2d,5d,7d,9d,11d,14d,No solution found!  :(\n"
+        self.assertEqual(_astap_message(out), "No solution found!  :(")
+
+    def test_other_messages_are_kept(self):
+        self.assertEqual(_astap_message("Only 2 stars found\n"), "Only 2 stars found")
+        self.assertEqual(_astap_message(""), "")
 
 
 class AstapCommandTests(unittest.TestCase):

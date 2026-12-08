@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -107,6 +108,16 @@ class _ScaleMemory:
         return SolveError(f"plate solve failed: {msg}" + ("" if fov else f" ({FOV_HELP})"))
 
 
+_ASTAP_PROGRESS = re.compile(r"(?<![^,\s])(?:\d*THREADS?|\d+d),")
+
+
+def _astap_message(out: str) -> str:
+    """ASTAP's last line, without the progress it prints in front of it
+    ("1THREAD,4THREADS,2d,5d,...,No solution found!  :(")."""
+    lines = out.strip().splitlines()
+    return _ASTAP_PROGRESS.sub("", lines[-1]).strip() if lines else ""
+
+
 class AstapSolver(_ScaleMemory):
     def __init__(self, cfg: dict, optics: dict):
         self.cfg, self.optics = cfg, optics
@@ -150,7 +161,7 @@ class AstapSolver(_ScaleMemory):
             if result is not None:
                 self._learn(header, result, fov)
                 return SolveResult(result, time.monotonic() - start)
-            last = out.strip().splitlines()[-1] if out.strip() else f"exit code {code}"
+            last = _astap_message(out) or f"exit code {code}"
             log.info("ASTAP: no solution at radius %s deg, downsample %s (%s)", radius, z, last)
         raise self._fail(last, fov)
 
