@@ -98,15 +98,19 @@ build() {   # $1 source dir, then extra cmake options
     src=$1; shift
     say "Building $(basename "$src") with $JOBS job(s)"
     mkdir -p "build-$(basename "$src")"
+    # FIX_WARNINGS=OFF: INDI turns compiler warnings into errors by default, and newer
+    # compilers than INDI was tested with warn about harmless code (GCC 14 on Trixie).
     (cd "build-$(basename "$src")" \
-        && cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release "$@" "../$src" >/dev/null \
+        && cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DFIX_WARNINGS=OFF \
+            "$@" "../$src" >/dev/null \
         && make -j"$JOBS" \
         && sudo make install >/dev/null \
         && { [ -z "${INDI_CACHE:-}" ] || sudo make install DESTDIR="$STAGE" >/dev/null; })
 }
 
 [ -d indi ] || git clone -q --depth 1 --branch "$INDI_VERSION" https://github.com/indilib/indi.git
-build indi -DINDI_BUILD_UNITTESTS=OFF -DINDI_BUILD_INTEGTESTS=OFF
+build indi -DINDI_BUILD_UNITTESTS=OFF -DINDI_BUILD_INTEGTESTS=OFF \
+    -DINDI_BUILD_STATIC=OFF -DINDI_BUILD_EXAMPLES=OFF
 sudo ldconfig
 
 # Each driver and the vendor SDK library it needs, which is built and installed first.
