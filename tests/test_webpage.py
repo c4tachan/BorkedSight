@@ -120,6 +120,11 @@ class ControlPageTest(unittest.TestCase):
         state = self._function("focusState")
         self.assertIn("seq > focusPendingAfter", state)    # only a status asked for afterwards ends it
         self.assertIn("|| focusPending", state)
+        # ... and only while it still shows the task the loop is waiting on: another task that
+        # replaced the waiting loop must not be stopped by a tap on the focus button.
+        self.assertIn("s.state === focusPendingOver", state)
+        self.assertIn("focusPendingOver = busyState", toggle)
+        self.assertIn("performance.now() - focusPendingT > 12000", state)   # cleanup waits <= 10 s
 
     def test_tabs_are_one_tab_stop_with_arrow_keys(self):
         self.assertIn("b.tabIndex = on ? 0 : -1", self._function("showTab"))

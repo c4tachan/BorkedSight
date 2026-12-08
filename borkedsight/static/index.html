@@ -458,15 +458,23 @@ window.addEventListener('blur', () => jogEnd());
 
 // ---------------------------------------------------------------- focus loop
 // One button: it starts the loop, and while the loop runs it's lit and stops it.
-// A start the server accepted can take a moment to show as "focusing" (it first lets the
-// task it replaced clean up). Meanwhile the button counts it as running, so a tap stops it;
-// only a status asked for after the start was accepted can end that.
+// A start the server accepted can take a moment to show as "focusing": it first lets the
+// task it replaced clean up (at most 10 s), and meanwhile the status still shows that task.
+// For that long the button counts the loop as running, so a tap stops it. Any other status
+// asked for after the start was accepted ends this: "focusing", nothing busy, or another
+// task that replaced the waiting loop in turn (a tap must not stop that one by mistake).
 let focusing = false;
-let focusPending = false;   // an accepted start not yet seen as "focusing"
-let focusPendingAfter = 0;  // ... accepted after status request number focusPendingAfter was sent
+let focusPending = false;    // an accepted start not yet seen as "focusing"
+let focusPendingAfter = 0;   // ... accepted after status request number focusPendingAfter was sent
+let focusPendingOver = '';   // ... while the status still showed this busy state (or '')
+let focusPendingT = 0;       // ... at this time (performance.now())
+let busyState = '';          // the state the last status shown was busy with, or ''
 function focusState(seq, s) {
-  if (focusPending && seq > focusPendingAfter && (s.state === 'focusing' || !s.busy)) focusPending = false;
+  if (focusPending && (performance.now() - focusPendingT > 12000 ||
+      (seq > focusPendingAfter && !(s.busy && s.state === focusPendingOver && s.state !== 'focusing'))))
+    focusPending = false;
   focusing = (s.busy && s.state === 'focusing') || focusPending;
+  busyState = s.busy ? s.state : '';
   showFocus();
 }
 function showFocus() {
@@ -487,6 +495,8 @@ async function toggleFocus() {
     } else if (await act('focus', { exposure_s: $('fexp').value }, false)) {
       focusPending = true;
       focusPendingAfter = refreshSent;
+      focusPendingOver = busyState;
+      focusPendingT = performance.now();
       focusing = true;
     }
   } finally { focusSending = false; }
