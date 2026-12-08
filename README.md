@@ -65,7 +65,7 @@ You use it at your own risk (see [LICENSE](LICENSE)).
 ## Install (example: StellarMate)
 
 ```bash
-# from your PC (StellarMate Pro's SSH listens on port 5624; older units use 22)
+# from your PC (StellarMate OS's SSH may listen on port 5624 rather than 22)
 git archive --format=tar HEAD | ssh -p 5624 stellarmate@stellarmate.local \
     "mkdir -p ~/BorkedSight && tar -x -C ~/BorkedSight"
 

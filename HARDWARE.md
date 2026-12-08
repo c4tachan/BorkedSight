@@ -8,7 +8,7 @@ below are the ones known to work, along with a few known not to.
 
 | Part | What was used | Notes |
 |---|---|---|
-| Computer | **StellarMate Pro** (x86_64, StellarMate OS) | INDI and KStars come from StellarMate's Flatpak. SSH is on port 5624 |
+| Computer | **StellarMate OS** on a self-built x86_64 PC (not a Raspberry Pi or StellarMate's own hardware) | INDI and KStars come from StellarMate's Flatpak. SSH is on port 5624 |
 | Mount | **Meade LX80**, converted to EQMod control | INDI driver `indi_eqmod_telescope` ("EQMod Mount"). Any EQMod-compatible mount (Sky-Watcher EQ5/HEQ5/EQ6 GoTo, AZ-EQ6, and so on) uses the same driver |
 | Guide camera | **SVBONY SV905C** (colour, 1280×960, 3.75 µm pixels, USB 2.0) | INDI driver `indi_svbony_ccd` ("SVBONY CCD SV905C") |
 | Guide scope | **SVBONY SV165** (30 mm, nominal 120 mm focal length) | Plate solving measured about 128 mm. Use the solved value for `optics.focal_length_mm` |
