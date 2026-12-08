@@ -391,6 +391,7 @@ $('solve').onclick = () => api('solve');
 $('follow').onclick = () => {
   follow = !follow;
   $('follow').classList.toggle('on', follow);
+  if (follow) motionOff();
   if (follow && status) showStatus();
 };
 function showMode() {
@@ -448,6 +449,7 @@ $('q').addEventListener('keydown', async e => {
   if (!o) { alert(`"${$('q').value}" not found`); return; }
   $('q').blur();
   follow = false; $('follow').classList.remove('on');
+  motionOff();
   stel.core.selection = o;
   stel.pointAndLock(o, 1.0);
 });
@@ -510,7 +512,9 @@ const motionOk = window.isSecureContext && 'DeviceOrientationEvent' in window;
 $('motion').hidden = !('DeviceOrientationEvent' in window || 'ontouchstart' in window);
 let motion = false;
 let motionWant = null, motionView = null, motionLast = 0, motionFrame = 0, compassOffset = null;
-const wrap180 = d => ((d + 540) % 360) - 180;
+const wrap180 = d => ((d % 360) + 540) % 360 - 180;
+// Scope and a search point the view themselves: Motion would take it straight back.
+function motionOff() { motion = false; $('motion').classList.remove('on'); }
 
 // Where the back of the phone points: [azimuth, altitude] in degrees, from all three angles,
 // so it's right however the phone is held (tilted sideways, landscape), and steady when it's
@@ -530,7 +534,7 @@ function onOrient(e) {
     // iPhone: alpha comes from the gyro, quick but with no fixed north; the compass heading
     // is true to north but slow. Move with the gyro, and let the compass slowly set north.
     const want = wrap180(e.webkitCompassHeading - az);
-    compassOffset = compassOffset == null ? want : compassOffset + 0.02 * wrap180(want - compassOffset);
+    compassOffset = compassOffset == null ? want : wrap180(compassOffset + 0.02 * wrap180(want - compassOffset));
     az += compassOffset;
   } else if (!e.absolute) return;
   const A = az * D2R, h = alt * D2R;
@@ -585,7 +589,9 @@ $('motion').onclick = async () => {
   $('motion').classList.toggle('on', motion);
 };
 window.addEventListener('deviceorientationabsolute', onOrient);
-window.addEventListener('deviceorientation', e => { if (e.webkitCompassHeading != null) onOrient(e); });
+// iPhones, and browsers (Firefox) whose plain event is already true to north; Chrome's plain
+// event isn't (absolute false): it sends deviceorientationabsolute for that.
+window.addEventListener('deviceorientation', e => { if (e.webkitCompassHeading != null || e.absolute) onOrient(e); });
 
 function resize() {
   const c = $('stel'), r = window.devicePixelRatio || 1;

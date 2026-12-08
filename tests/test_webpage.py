@@ -225,6 +225,15 @@ class SkyPageTest(unittest.TestCase):
         self.assertIn("requestAnimationFrame(motionStep)", step)
         # All three angles: alpha alone jumps when the phone is held up at the sky.
         self.assertIn("e.gamma", _function(self.script, "backAzAlt"))
+        # The iPhone's compass correction stays within +-180 however often it crosses south.
+        self.assertIn("compassOffset = compassOffset == null ? want : wrap180(", _function(self.script, "onOrient"))
+
+    def test_scope_and_search_turn_motion_off(self):
+        # Both point the view themselves; Motion, setting it every frame, would take it back.
+        follow = self.script.split("$('follow').onclick = () => {", 1)[1].split("\n};", 1)[0]
+        self.assertIn("if (follow) motionOff();", follow)
+        search = self.script.split("$('q').addEventListener('keydown'", 1)[1].split("\n});", 1)[0]
+        self.assertLess(search.index("motionOff();"), search.index("stel.pointAndLock("))
 
     def test_links_go_to_the_control_page_tabs(self):
         self.assertEqual(self.page.by_id["back"]["attrs"]["href"], "/#control")
