@@ -1,0 +1,38 @@
+/* The pop-up joystick (see joystick.js), shared by the control page and the sky page.
+   It sits above a bar at the bottom of the page, var(--barh) high. Colours come from the
+   page's --fg, --dim, --line; --joy-bg and --joybtn-bg set the see-through backgrounds. */
+#joybtn { position: fixed; right: 16px; bottom: calc(var(--barh) + 14px); z-index: 15; width: 60px; height: 60px;
+          padding: 0; border-radius: 50%; border-color: var(--fg); background: var(--joybtn-bg, rgba(20, 0, 0, .85));
+          display: flex; align-items: center; justify-content: center; }
+#joybtn svg { width: 34px; height: 34px; stroke: currentColor; fill: none; stroke-width: 2;
+              stroke-linecap: round; stroke-linejoin: round; }
+#joy { position: fixed; left: 0; right: 0; bottom: var(--barh); z-index: 10; pointer-events: none; }
+#joy > div { pointer-events: auto; max-width: 480px; margin: 0 auto; padding: 12px 16px 12px;
+             background: var(--joy-bg, rgba(20, 0, 0, .86)); border: 1px solid var(--line); border-bottom: none;
+             border-radius: 14px 14px 0 0; max-height: calc(100vh - var(--barh) - 8px); overflow-y: auto; }
+#joy h2 { display: flex; justify-content: space-between; align-items: center; }
+#joy h2 button { padding: 4px 12px; font-size: 13px; letter-spacing: 0; text-transform: none; }
+#joy:not([hidden]) ~ #joybtn { display: none; }   /* the panel has its own Close */
+/* Touch anywhere on the pad; that spot is the centre, drag to move. */
+#pad { position: relative; width: min(100%, 280px, 45vh); aspect-ratio: 1; margin: 0 auto; border-radius: 50%;
+       border: 1px solid var(--dim); background: radial-gradient(circle, var(--line) 0 3%, rgba(0,0,0,.35) 3.5%);
+       touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#pad.active { border-color: var(--fg); }
+#knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+        border-radius: 50%; border: 2px solid var(--fg); background: var(--line); pointer-events: none; }
+#pad .lbl { position: absolute; color: var(--dim); font-weight: 600; pointer-events: none; }
+#lblU { top: 6px; left: 50%; transform: translateX(-50%); } #lblD { bottom: 6px; left: 50%; transform: translateX(-50%); }
+#lblL { left: 10px; top: 50%; transform: translateY(-50%); } #lblR { right: 10px; top: 50%; transform: translateY(-50%); }
+#jogstate { text-align: center; min-height: 1.4em; margin-top: 8px; font-variant-numeric: tabular-nums; }
+#joy .focusrow { margin: 6px 0; }
+#joy select { padding: 6px 10px; background: rgba(0,0,0,.6); }
+/* What the panel needs from the control page's general styles, so it looks the same on a
+   page that doesn't have them. */
+#joy h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 8px; }
+#joy .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: center; }
+#joy label { color: var(--dim); }
+#joy select { width: 100%; color: var(--fg); border: 1px solid var(--dim); border-radius: 6px; font: inherit; }
+#joy .checks { display: flex; gap: 16px; color: var(--dim); margin-top: 4px; }
+#joy .checks input { width: auto; }
+#joy .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
+#joybtn { color: var(--fg); cursor: pointer; }

@@ -77,6 +77,15 @@ class SkyServerTest(unittest.TestCase):
         self.assertTrue(info["engine"])
         self.assertTrue(info["skydata"])
 
+    def test_shared_joystick_files(self):
+        status, ctype, js = self.call("GET", "/joystick.js")
+        self.assertEqual((status, ctype), (200, "text/javascript; charset=utf-8"))
+        self.assertIn(b"function toggleJoy", js)
+        status, ctype, css = self.call("GET", "/joystick.css")
+        self.assertEqual((status, ctype), (200, "text/css; charset=utf-8"))
+        self.assertIn(b"#joybtn", css)
+        self.assertEqual(self.call("GET", "/joystick.html")[0], 404)
+
     def test_sky_photo_source(self):
         self.install_engine()
         # No copy on the box: the phone loads them online, or not at all.

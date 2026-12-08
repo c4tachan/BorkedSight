@@ -16,6 +16,11 @@ log = logging.getLogger(__name__)
 PAGE = Path(__file__).with_name("static") / "index.html"
 CONFIG_PAGE = Path(__file__).with_name("static") / "config.html"
 SKY_PAGE = Path(__file__).with_name("static") / "sky.html"
+# Files both pages load: the pop-up joystick.
+SHARED_FILES = {
+    "/joystick.js": "text/javascript; charset=utf-8",
+    "/joystick.css": "text/css; charset=utf-8",
+}
 
 # Where the page goes when a port below 1024 (80, 443) can't be used: BorkedSight started by
 # hand rather than by its service (which is allowed low ports), or another web server has it.
@@ -113,6 +118,8 @@ class WebServer:
             return 200, "text/html; charset=utf-8", PAGE.read_bytes()
         if method == "GET" and path in ("/config", "/config.html"):
             return 200, "text/html; charset=utf-8", CONFIG_PAGE.read_bytes()
+        if method == "GET" and path in SHARED_FILES:
+            return 200, SHARED_FILES[path], (PAGE.parent / path[1:]).read_bytes()
         if method == "GET" and path in ("/sky", "/sky.html"):
             return 200, "text/html; charset=utf-8", SKY_PAGE.read_bytes()
         if method == "GET" and path.startswith("/sky/"):

@@ -427,15 +427,14 @@ The web page is on the standard ports, so the address needs no port number:
 by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
 
 * Drag to look around, pinch to zoom, tap a star, planet or deep-sky object to select it.
-  **Search** finds objects by name or catalogue number (Vega, Jupiter, M31, NGC 7000,
-  HIP 91262), offline.
+  **Search** finds objects by name (Vega, Jupiter, M31, NGC 7000), offline.
 * For the selected object: **GoTo** (slew and center), **Sync** (it's centered in the main
   scope: the same as Sync in a star-chart app, so it also calibrates unless
   `lx200.sync_calibrates` is off) and **Calibrate**. Each asks first. GoTo refuses when the Sun
   is less than 6° below the horizon or the object is below `mount.min_altitude_deg`.
 * A red cross shows where the main scope points, with a circle for each eyepiece's true
-  field (from the `main_scope` settings below), and an orange box shows the guide camera's
-  field (after the first solve).
+  field (from the `main_scope` settings below), and a blue box (dark orange at night) shows
+  the guide camera's field (after the first solve).
 * The sky is drawn as seen from **the phone's location** when the browser gives it, which
   it only does on the [HTTPS](#web-page-ports-and-https) page, after asking; otherwise from
   the mount's site (or `standalone.site`). The page says which. It's only used for the
@@ -449,8 +448,12 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
   and dimmed), remembered on each phone.
 * Search finds stars by name, planets, and Messier, NGC and IC objects anywhere in the sky
   (not catalogue numbers such as HIP).
-* **⚙** opens the settings page.
-  **Scope** keeps the view on the telescope; **Stop** stops the mount.
+* **◀ Control** goes back to the control page, on the tab you left it on; tap the state
+  line for its Log tab. **⚙** opens the settings page.
+* **Scope** keeps the view on the telescope; **Stop** stops the mount.
+* The round button at the bottom right opens the same **joystick** as on the control page
+  (with the same top speed and N/S, E/W flips), for centering a star before Sync or
+  Calibrate.
 * **Motion** looks around by pointing the phone at the sky. It needs the
   [HTTPS](#web-page-ports-and-https) page; over http the button offers to switch.
 
