@@ -1,10 +1,15 @@
-"""Optional status screen: a 128x32 SSD1306 OLED on I2C (Adafruit PiOLED, product 3527).
+"""Optional status screen: a small monochrome OLED on I2C or SPI.
 
-One big status word (SLEWING, CENTERING...) and two small lines of detail. The box runs
+Works with 128x32 and 128x64 screens driven by an SSD1306 (the Adafruit PiOLED, product 3527,
+and most 0.91" and 0.96" modules), an SH1106 (most 1.3" modules) or an SSD1305 (the Waveshare
+2.23" OLED HAT, which uses SPI).
+
+One big status word (SLEWING, CENTERING...) and small lines of detail under it: two on a
+32-pixel screen, six on a 64-pixel one. The box runs
 headless, so when nothing is happening the screen shows where the scope points and the
 address to open on the phone.
 
-Needs nothing beyond the kernel's i2c-dev: the font and the SSD1306 driver are here. A screen
+Needs nothing beyond the kernel's i2c-dev, spidev and GPIO devices: the font and the drivers are here. A screen
 that is missing, unplugged or failing must never disturb the mount, so every bus access
 happens off the event loop and any error only means trying again later.
 """
@@ -26,9 +31,10 @@ from .coords import _split_units, norm_hours, separation_deg
 
 log = logging.getLogger(__name__)
 
-WIDTH, HEIGHT = 128, 32
-PAGES = HEIGHT // 8
+WIDTH = 128
+HEIGHTS = (32, 64)
 COLUMNS = WIDTH // 6          # small characters per line
+TITLE_H = 16                  # the big word's band at the top
 
 TICK_S = 0.25
 RETRY_S = 10.0                # after a bus error
@@ -68,13 +74,14 @@ def _glyph(ch: str) -> bytes:
 
 
 class Frame:
-    """A 1-bit image in the SSD1306's own layout: one byte is 8 pixels down, bit 0 on top."""
+    """A 1-bit image in the controllers' own layout: one byte is 8 pixels down, bit 0 on top."""
 
-    def __init__(self):
-        self.buf = bytearray(WIDTH * PAGES)
+    def __init__(self, height: int = 32):
+        self.height = height
+        self.buf = bytearray(WIDTH * height // 8)
 
     def set(self, x: int, y: int) -> None:
-        if 0 <= x < WIDTH and 0 <= y < HEIGHT:
+        if 0 <= x < WIDTH and 0 <= y < self.height:
             self.buf[x + WIDTH * (y >> 3)] |= 1 << (y & 7)
 
     def block(self, x: int, y: int, size: int) -> None:
@@ -97,9 +104,9 @@ class Screen:
     lines: list[str]
     working: bool = False
 
-    def draw(self, now: float = 0.0) -> bytes:
+    def draw(self, now: float = 0.0, height: int = 32) -> bytes:
         """`now`: seconds since the screen's content last changed (drives paging and dots)."""
-        f = Frame()
+        f = Frame(height)
         # 12 px per big character, or 11 to squeeze CALIBRATING onto the line.
         advance = 12 if len(self.title) * 12 - 2 <= WIDTH else 11
         f.text(0, 0, self.title, scale=2, advance=advance)
@@ -107,10 +114,11 @@ class Screen:
             for n in range(1 + int(now / 0.5) % 3):
                 f.block(112 + 6 * n, 11, 3)
         rows = [r for line in self.lines for r in textwrap.wrap(line, COLUMNS)]
-        pages = max(1, math.ceil(len(rows) / 2))
-        first = 2 * (int(now / PAGE_S) % pages)
-        for i, row in enumerate(rows[first:first + 2]):
-            f.text(0, 16 + 8 * i, row)
+        per_page = (height - TITLE_H) // 8
+        pages = max(1, math.ceil(len(rows) / per_page))
+        first = per_page * (int(now / PAGE_S) % pages)
+        for i, row in enumerate(rows[first:first + per_page]):
+            f.text(0, TITLE_H + 8 * i, row)
         return bytes(f.buf)
 
 
@@ -214,7 +222,7 @@ def box_address() -> str:
     return f"Hotspot {ip}" if ip.startswith("10.42.") and ip.endswith(".1") else f"IP {ip}"
 
 
-# ------------------------------------------------------------------ SSD1306
+# ------------------------------------------------------------------ drivers
 
 class I2cDevice:
     """Raw writes to one I2C address through the kernel's i2c-dev."""
@@ -235,11 +243,132 @@ class I2cDevice:
         os.close(self.fd)
 
 
-class Ssd1306:
-    """Blocking driver; show() and off() may be called from different threads."""
+# Linux GPIO character device, uAPI v2 (linux/gpio.h).
+_GPIO_GET_CHIPINFO = 0x8044B401           # _IOR(0xB4, 0x01, struct gpiochip_info), 68 bytes
+_GPIO_V2_GET_LINE = 0xC250B407            # _IOWR(0xB4, 0x07, struct gpio_v2_line_request), 592 bytes
+_GPIO_V2_LINE_SET_VALUES = 0xC010B40F     # _IOWR(0xB4, 0x0F, struct gpio_v2_line_values), 16 bytes
+_GPIO_V2_LINE_FLAG_OUTPUT = 1 << 3
+_GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES = 2
 
-    def __init__(self, open_device, brightness: int = 40, rotate: bool = False):
+
+def _gpio_chip() -> str:
+    """The Pi's own GPIO header chip (pinctrl-bcm2835/2711 or pinctrl-rp1 on a Pi 5)."""
+    import fcntl
+    chips = sorted((p for p in os.listdir("/dev") if p.startswith("gpiochip")), key=lambda p: int(p[8:] or 0))
+    for name in chips:
+        fd = os.open(f"/dev/{name}", os.O_RDWR)
+        try:
+            info = bytearray(68)
+            fcntl.ioctl(fd, _GPIO_GET_CHIPINFO, info)
+            if info[32:64].split(b"\0")[0].startswith(b"pinctrl-"):
+                return f"/dev/{name}"
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    if not chips:
+        raise OSError("no GPIO chip in /dev")
+    return f"/dev/{chips[0]}"
+
+
+class GpioOutputs:
+    """Some GPIO lines (BCM numbers) held as outputs, through /dev/gpiochipN."""
+
+    def __init__(self, lines: list[int], high: list[int] = ()):
+        import fcntl
+        self.lines = list(lines)
+        req = bytearray(592)
+        struct.pack_into(f"{len(lines)}I", req, 0, *lines)            # offsets[64]
+        req[256:256 + 11] = b"borkedsight"                             # consumer[32]
+        cfg = 288                                                      # struct gpio_v2_line_config
+        struct.pack_into("QI", req, cfg, _GPIO_V2_LINE_FLAG_OUTPUT, 1)  # flags, num_attrs
+        struct.pack_into("IIQQ", req, cfg + 32, _GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES, 0,
+                         self._bits(high), (1 << len(lines)) - 1)      # attrs[0]: initial values
+        struct.pack_into("I", req, 560, len(lines))                    # num_lines
+        chip = os.open(_gpio_chip(), os.O_RDWR)
+        try:
+            fcntl.ioctl(chip, _GPIO_V2_GET_LINE, req)
+        finally:
+            os.close(chip)
+        self.fd = struct.unpack_from("i", req, 588)[0]
+
+    def _bits(self, high) -> int:
+        return sum(1 << self.lines.index(n) for n in high)
+
+    def set(self, line: int, value: bool) -> None:
+        import fcntl
+        bit = 1 << self.lines.index(line)
+        fcntl.ioctl(self.fd, _GPIO_V2_LINE_SET_VALUES, struct.pack("QQ", bit if value else 0, bit))
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+class SpiDevice:
+    """A 4-wire SPI screen: /dev/spidevB.C plus a data/command GPIO and maybe a reset GPIO.
+
+    write() takes the same bytes as I2cDevice: a control byte (0x00: commands, 0x40: pixel
+    data), then the payload. Here the control byte only sets the data/command line.
+    """
+
+    SPEED_HZ = 1_000_000
+    MODE = 3
+
+    def __init__(self, path: str, dc: int, reset: int | None = None, gpio=GpioOutputs):
+        import fcntl
+        self.fd = os.open(path, os.O_RDWR)
+        try:
+            fcntl.ioctl(self.fd, 0x40016B01, struct.pack("B", self.MODE))           # SPI_IOC_WR_MODE
+            fcntl.ioctl(self.fd, 0x40046B04, struct.pack("I", self.SPEED_HZ))       # SPI_IOC_WR_MAX_SPEED_HZ
+            self.dc, self.reset = dc, reset
+            self.gpio = gpio([dc] if reset is None else [dc, reset],
+                             high=[] if reset is None else [reset])
+        except BaseException:
+            os.close(self.fd)
+            raise
+        if reset is not None:                # a clean start, as after power-up
+            try:
+                self.gpio.set(reset, False)
+                time.sleep(0.01)
+                self.gpio.set(reset, True)
+                time.sleep(0.01)
+            except BaseException:
+                self.close()
+                raise
+
+    def write(self, data: bytes) -> None:
+        self.gpio.set(self.dc, data[0] == 0x40)
+        os.write(self.fd, data[1:])
+
+    def close(self) -> None:
+        try:
+            self.gpio.close()
+        finally:
+            os.close(self.fd)
+
+
+CONTROLLERS = ("ssd1306", "sh1106", "ssd1305")
+
+
+class Oled:
+    """Blocking SSD1306, SH1106 or SSD1305 driver; show() and off() may be called from different threads.
+
+    The SH1106 and SSD1305 have 132 columns of memory for 128 pixels. SH1106 modules differ in
+    which 128 they show (most start at column 2); the Waveshare SSD1305 shows 4-131. Each page
+    is written whole with blank columns either side, so the picture is right or at worst a few
+    pixels off, never with noise at an edge.
+    """
+
+    def __init__(self, open_device, controller: str = "ssd1306", height: int = 32,
+                 brightness: int = 40, rotate: bool = False):
+        if controller not in CONTROLLERS:
+            raise ValueError(f"unknown controller {controller!r}")
+        if height not in HEIGHTS:
+            raise ValueError(f"height must be 32 or 64, not {height!r}")
         self.open_device = open_device
+        self.controller = controller
+        self.height = height
+        self.pages = height // 8
         self.brightness = max(0, min(255, brightness))
         self.rotate = rotate
         self.dev = None
@@ -252,13 +381,38 @@ class Ssd1306:
         self.dev.write(bytes((0x00, *cmd)))
 
     def _init(self) -> None:
-        self._command(0xD5, 0x80, 0xA8, HEIGHT - 1, 0xD3, 0x00, 0x40,   # clock, height, offset, start line
-                      0x8D, 0x14, 0x20, 0x00,                           # charge pump, horizontal addressing
-                      0xA0 if self.rotate else 0xA1, 0xC0 if self.rotate else 0xC8,
-                      0xDA, 0x02, 0x81, self.brightness, 0xD9, 0xF1, 0xDB, 0x40,
-                      0xA4, 0xA6, 0x2E)                                 # show RAM, not inverted, no scrolling
+        flip = (0xA0, 0xC0) if self.rotate else (0xA1, 0xC8)          # column and row order
+        if self.controller == "ssd1306":
+            self._command(0xD5, 0x80, 0xA8, self.height - 1, 0xD3, 0x00, 0x40,  # clock, height, offset, start line
+                          0x8D, 0x14, 0x20, 0x00, *flip,                        # charge pump, horizontal addressing
+                          0xDA, 0x02 if self.height == 32 else 0x12,            # how the rows are wired
+                          0x81, self.brightness, 0xD9, 0xF1, 0xDB, 0x40,
+                          0xA4, 0xA6, 0x2E)                                     # show RAM, not inverted, no scrolling
+        elif self.controller == "sh1106":
+            self._command(0xD5, 0x80, 0xA8, self.height - 1, 0xD3, 0x00, 0x40,
+                          0xAD, 0x8B, *flip, 0xDA, 0x12,                        # DC-DC converter on
+                          0x81, self.brightness, 0xD9, 0x22, 0xDB, 0x35,
+                          0xA4, 0xA6)
+        else:                                # SSD1305, as Waveshare's demo sets it up
+            self._command(0xD5, 0xF0, 0xA8, self.height - 1, 0xD3, 0x00, 0x40,
+                          *flip, 0xD8, 0x05, 0xDA, 0x12,                        # low-power mode off
+                          0x81, self.brightness, 0xD9, 0xC2, 0xDB, 0x08,
+                          0xA4, 0xA6, 0x2E)
         self.shown = None
         self.init_t = time.monotonic()
+
+    def _write_page(self, page: int, data: bytes) -> None:
+        if self.controller == "ssd1306":
+            self._command(0x21, 0, WIDTH - 1, 0x22, page, page)
+            self.dev.write(b"\x40" + data)
+        else:                                # page, then column 0 (low and high nibble)
+            self._command(0xB0 | page, 0x00, 0x10)
+            if self.controller == "sh1106":
+                self.dev.write(b"\x40\x00\x00" + data + b"\x00\x00")
+            elif self.rotate:                # SSD1305: the glass shows columns 4-131, mirrored
+                self.dev.write(b"\x40" + data + bytes(4))
+            else:
+                self.dev.write(b"\x40" + bytes(4) + data)
 
     def show(self, frame: bytes) -> None:
         """Update the parts that changed. Raises OSError if the screen doesn't answer."""
@@ -272,11 +426,10 @@ class Ssd1306:
                 elif time.monotonic() - self.init_t > REFRESH_S:
                     self._init()
                 old, self.shown = self.shown, None
-                for page in range(PAGES):
+                for page in range(self.pages):
                     span = slice(page * WIDTH, (page + 1) * WIDTH)
                     if old is None or frame[span] != old[span]:
-                        self._command(0x21, 0, WIDTH - 1, 0x22, page, page)
-                        self.dev.write(b"\x40" + frame[span])
+                        self._write_page(page, frame[span])
                 if old is None:
                     self._command(0xAF)      # on, now that its memory no longer holds noise
                 self.shown = frame
@@ -307,7 +460,7 @@ class Ssd1306:
 class StatusDisplay:
     """Keeps the screen up to date with the controller."""
 
-    def __init__(self, ctl, indi, screen: Ssd1306):
+    def __init__(self, ctl, indi, screen: Oled):
         self.ctl, self.indi, self.screen = ctl, indi, screen
         self._address = ""
         self._address_t = -math.inf
@@ -339,7 +492,16 @@ class StatusDisplay:
         # Page long messages from their start, but don't restart on every change of a number.
         if screen.title != self._title or not screen.working and self.ctl.state_time > self._title_t:
             self._title, self._title_t = screen.title, now
-        return screen.draw(now - self._title_t)
+        return screen.draw(now - self._title_t, self.screen.height)
+
+
+TYPES = {               # controller, height, interface, data/command GPIO, reset GPIO
+    "pioled": ("ssd1306", 32, "i2c", None, None),
+    "ssd1306": ("ssd1306", 64, "i2c", None, None),
+    "sh1106": ("sh1106", 64, "i2c", None, None),
+    "ssd1305": ("ssd1305", 32, "i2c", None, None),
+    "waveshare-2.23": ("ssd1305", 32, "spi", 24, 25),
+}
 
 
 def make_display(ctl, indi, cfg: dict) -> StatusDisplay | None:
@@ -347,16 +509,34 @@ def make_display(ctl, indi, cfg: dict) -> StatusDisplay | None:
     kind = cfg.get("type")
     if not kind:
         return None
-    if str(kind).lower() not in ("pioled", "ssd1306"):
-        log.warning('Unknown display.type %r (expected "pioled"); no status screen', kind)
+    if str(kind).lower() not in TYPES:
+        log.warning("Unknown display.type %r (expected one of %s); no status screen",
+                    kind, ", ".join(f'"{t}"' for t in TYPES))
         return None
+    controller, height, interface, dc, reset = TYPES[str(kind).lower()]
+
+    def setting(key, default, convert=int):
+        return default if cfg.get(key) is None else convert(cfg[key])
     try:
-        bus, address = int(cfg["bus"]), int(str(cfg["address"]), 0)
+        height = setting("height", height)
+        interface = setting("interface", interface, lambda v: str(v).lower())
+        dc, reset = setting("dc_gpio", dc), setting("reset_gpio", reset)
         brightness = int(cfg["brightness"])
+        if interface == "i2c":
+            bus, address = int(cfg["bus"]), int(str(cfg["address"]), 0)
+            open_device = lambda: I2cDevice(bus, address)              # noqa: E731
+        elif interface == "spi":
+            if dc is None:
+                raise ValueError("an SPI screen needs dc_gpio")
+            path = str(cfg.get("spi_device") or "/dev/spidev0.0")
+            open_device = lambda: SpiDevice(path, dc, reset)           # noqa: E731
+        else:
+            raise ValueError(f'interface must be "i2c" or "spi", not {interface!r}')
+        screen = Oled(open_device, controller, height, brightness, bool(cfg.get("rotate")))
     except (KeyError, TypeError, ValueError) as e:
         log.warning("Bad display settings (%s); no status screen", e)
         return None
     if os.name != "posix":
         log.warning("The status screen needs Linux; not using it")
         return None
-    return StatusDisplay(ctl, indi, Ssd1306(lambda: I2cDevice(bus, address), brightness, bool(cfg.get("rotate"))))
+    return StatusDisplay(ctl, indi, screen)

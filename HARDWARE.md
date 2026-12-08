@@ -26,7 +26,7 @@ below are the ones known to work, along with a few known not to.
 | Serial adapter | USB to RS-232 (DB-9) adapter with an **FTDI FT232R** chip | Shows up as `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_...`. FTDI adapters have reliable Linux drivers |
 | Guide camera | **SVBONY SV905C** | INDI driver built by `deploy/pi/install-thirdparty.sh` |
 | Guide scope | **SVBONY SV165** | |
-| Status screen | **Adafruit PiOLED, product 3527** (128×32 SSD1306, I2C address 0x3c) | Any 128×32 SSD1306 on I2C works. Plugs onto header pins 1-6 |
+| Status screen | **Adafruit PiOLED, product 3527** (128×32 SSD1306, I2C address 0x3c) | Plugs onto header pins 1-6. The Waveshare 2.23" OLED HAT (SSD1305, SPI) and generic 128×64 I2C modules (SSD1306 or SH1106) are supported but not yet tested on hardware |
 | Plate solver | Current **ASTAP command-line** build (aarch64), **D05** database | Installed by `deploy/pi/install-thirdparty.sh` |
 | Star-chart app | **Stellarium Mobile Plus** | Sends J2000 coordinates: set `lx200.epoch` to `"j2000"` |
 
