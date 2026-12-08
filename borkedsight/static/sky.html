@@ -19,8 +19,8 @@
   body.night #stel { filter: grayscale(1) sepia(1) saturate(8) hue-rotate(-50deg) brightness(.75); }
   .bar { position:fixed; left:0; right:0; display:flex; gap:6px; padding:8px; align-items:center; pointer-events:none; }
   .bar > * { pointer-events:auto; }
-  #top { top:0; flex-wrap:wrap; }
-  #top .spacer { flex:1; }
+  #topbar { top:0; flex-wrap:wrap; }
+  #topbar .spacer { flex:1; }
   #q { order:10; flex-basis:100%; }   /* its own row: room to type on a phone */
   #bottom { bottom:0; flex-direction:column; align-items:stretch; }
   a, button, input { font:inherit; }
@@ -53,7 +53,7 @@
 </script>
 <canvas id="stel"></canvas>
 
-<div class="bar" id="top">
+<div class="bar" id="topbar">
   <a class="nav" id="back" href="/#control">◀ Control</a>
   <a class="nav" href="/config" title="Settings: eyepieces, field circles, mount…">⚙</a>
   <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">

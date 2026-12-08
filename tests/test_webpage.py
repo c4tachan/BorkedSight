@@ -25,11 +25,14 @@ class _Elements(HTMLParser):
         super().__init__()
         self.stack: list[tuple[str, str | None]] = []
         self.by_id: dict[str, dict] = {}
+        self.duplicate_ids: list[str] = []
         self.tab_buttons: list[str] = []
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if a.get("id"):
+            if a["id"] in self.by_id:
+                self.duplicate_ids.append(a["id"])
             self.by_id[a["id"]] = {"attrs": a, "parents": [i for _, i in self.stack if i]}
         if "data-tab" in a:
             self.tab_buttons.append(a["data-tab"])
@@ -162,6 +165,13 @@ class JoystickTest(unittest.TestCase):
         for path in (PAGE, SKY_PAGE):
             _, page = _parse(path)
             self.assertEqual(sorted(used - set(page.by_id)), [], path.name)
+
+    def test_ids_are_unique_on_every_page(self):
+        # getElementById finds only the first: the sky page's top bar was once id "top", the
+        # joystick's speed list too, so the joystick filled the top bar with slew rate names.
+        for path in (PAGE, SKY_PAGE, PAGE.with_name("config.html")):
+            _, page = _parse(path)
+            self.assertEqual(page.duplicate_ids, [], path.name)
 
     def test_it_is_served(self):
         self.assertEqual(sorted(SHARED_FILES), ["/joystick.css", "/joystick.js"])
