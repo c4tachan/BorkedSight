@@ -237,6 +237,7 @@ async function act(name, body, thenRefresh = true) {
   try {
     const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
     const j = await r.json();
+    refreshMin = refreshSent + 1;   // status asked for before this answer is out of date now
     ok = !!j.ok;
     if (!j.ok && j.error) alert(j.error);
   } catch (e) { alert('Request failed: ' + e); }
@@ -279,14 +280,16 @@ showTab(location.hash.slice(1));
 const pos = p => p ? `${p.ra_str}  ${p.dec_str}` : '–';
 
 // The timer's poll and a button's refresh can overlap, and their answers can arrive in
-// either order: only show an answer if no newer request's answer has been shown already.
-let refreshSent = 0, refreshShown = 0;
+// either order. refreshMin is the oldest request whose answer is still worth showing: it
+// moves past a request once a newer one's answer is shown, or once an action is answered
+// (act() above), since the action may have changed what that request will report.
+let refreshSent = 0, refreshMin = 0;
 async function refresh() {
   const seq = ++refreshSent;
   let s, err = null;
   try { s = await (await fetch('/api/status')).json(); } catch (e) { err = e; }
-  if (seq < refreshShown) return;
-  refreshShown = seq;
+  if (seq < refreshMin) return;
+  refreshMin = seq;
   if (err) {
     $('state').textContent = $('barstate').textContent = 'offline';
     $('detail').textContent = $('barmsg').textContent = String(err);

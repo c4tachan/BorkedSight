@@ -90,9 +90,15 @@ class ControlPageTest(unittest.TestCase):
 
     def test_an_older_status_answer_never_replaces_a_newer_one(self):
         body = self._function("refresh")
-        guard = body.index("if (seq < refreshShown) return;")
+        guard = body.index("if (seq < refreshMin) return;")
         self.assertLess(guard, body.index("'offline'"))     # errors too
         self.assertLess(guard, body.index("focusState(seq, s)"))
+
+    def test_status_asked_for_before_an_action_is_answered_is_not_shown(self):
+        # e.g. a poll from before Stop must not show the focus loop running again
+        act = self._function("act")
+        self.assertLess(act.index("await r.json()"), act.index("refreshMin = refreshSent + 1"))
+        self.assertLess(act.index("refreshMin = refreshSent + 1"), act.index("return ok"))
 
     def test_focus_loop_has_one_toggle_button(self):
         self.assertNotIn("act('stop'", self.html.split("<script>", 1)[0])   # no separate stop button
