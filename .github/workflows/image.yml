@@ -79,12 +79,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           base=$(cat "$NAME.base-image.txt")
-          gh release create "$GITHUB_REF_NAME" "$NAME.img.xz" "$NAME.img.xz.sha256" \
-            --title "BorkedSight $GITHUB_REF_NAME" --notes "$(cat <<EOF
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$NAME.img.xz"
+          python3 deploy/image/make-manifest.py "$NAME.img.xz" --url "$url" \
+            --version "$GITHUB_REF_NAME" --base "$base" --icon-ref "$GITHUB_SHA" \
+            --output "BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest"
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac     # v0.1.0-rc1: a test release
+          gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
+            "BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest" "$NAME.img.xz" "$NAME.img.xz.sha256" \
+            --notes "$(cat <<EOF
           Ready-made Raspberry Pi image (64-bit; Pi Zero 2 W, 3, 4, 5), built from $base.
 
-          Flash \`$NAME.img.xz\` with Raspberry Pi Imager (Choose OS > Use custom). In Imager's
-          customisation settings, set a user, SSH and your home Wi-Fi. See "Ready-made Raspberry
-          Pi image" in the README for what's inside and how to configure it.
+          **To flash it:** download \`BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest\` and double-click it
+          (or in Raspberry Pi Imager: App Options > Content Repository > Edit > Use custom file). Choose
+          your board, then BorkedSight on the OS page. Imager downloads the image itself and offers its
+          usual settings: set a user, SSH and your home Wi-Fi there.
+
+          Picking the \`.img.xz\` with "Use custom" also works, but then Imager offers no settings.
+
+          See "Ready-made Raspberry Pi image" in the README for what's inside and how to configure it.
           EOF
           )"

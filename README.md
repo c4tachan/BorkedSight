@@ -169,9 +169,16 @@ everything below already installed:
 * BorkedSight in `/opt/borkedsight`, running as the `_borkedsight` system user, plus the
   GPS, status screen and hotspot setup from `setup-pi.sh`
 
-1. Flash the `.img.xz` with [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
-   (Choose OS → Use custom). In its customisation settings, set a username and password,
-   turn on SSH, and add your home Wi-Fi.
+1. Download the release's `.rpi-imager-manifest` file and double-click it to open it in
+   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2.x (or in Imager: App
+   Options → Content Repository → Edit → Use custom file). Choose your board, then
+   **BorkedSight** on the OS page; Imager downloads the image itself. In its customisation
+   settings, set a username and password, turn on SSH, and add your home Wi-Fi.
+
+   Picking the `.img.xz` with **Use custom** also writes it, but Imager then offers no
+   customisation: it can't tell what kind of setup a local image takes. For a `.img.xz`
+   you already have, `python3 deploy/image/make-manifest.py path/to/the.img.xz` writes a
+   manifest that points at it.
 2. Before ejecting the card, you can change the hotspot's name and password in
    `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
 3. Boot the Pi, SSH in, and edit `/opt/borkedsight/config.json` (with `sudo`): camera,
