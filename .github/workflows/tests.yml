@@ -21,8 +21,8 @@ jobs:
             extras: numpy pillow
     name: Python ${{ matrix.python }}${{ matrix.extras && ' + preview' || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install optional preview packages

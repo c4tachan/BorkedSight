@@ -16,7 +16,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-borkedsight-pi-arm64}
 BASE_URL=${BASE_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64_latest}
-GROW_MB=${GROW_MB:-3072}            # room for INDI's build tree; trimmed back out by fstrim
+GROW_MB=${GROW_MB:-1536}            # room for what gets installed (INDI builds outside the image)
 SVC_USER=_borkedsight
 OUTDIR=$(pwd)
 WORK=$OUTDIR/image-work
@@ -29,7 +29,7 @@ say() { printf '\n==== %s\n' "$*"; }
 LOOP=
 cleanup() {
     set +e
-    for m in boot/firmware dev/pts dev proc sys run; do umount "$MNT/$m" 2>/dev/null; done
+    for m in root/src boot/firmware dev/pts dev proc sys run; do umount "$MNT/$m" 2>/dev/null; done
     umount "$MNT" 2>/dev/null
     [ -z "$LOOP" ] || losetup -d "$LOOP"
 }
@@ -65,6 +65,9 @@ mount --bind /dev/pts "$MNT/dev/pts"
 mount -t proc proc "$MNT/proc"
 mount -t sysfs sys "$MNT/sys"
 mount -t tmpfs tmpfs "$MNT/run"       # empty /run: setup-pi.sh sees no running systemd
+# Sources and build trees (several GB) go on the build machine's disk, not into the image.
+mkdir -p "$WORK/src" "$MNT/root/src"
+mount --bind "$WORK/src" "$MNT/root/src"
 # DNS for apt inside the image; the image's own resolv.conf (maybe a symlink) goes back after.
 mkdir -p saved
 if [ -e "$MNT/etc/resolv.conf" ] || [ -L "$MNT/etc/resolv.conf" ]; then mv "$MNT/etc/resolv.conf" saved/; fi
@@ -87,7 +90,7 @@ git -c safe.directory="$REPO" -C "$REPO" archive --format=tar HEAD | tar -x -C "
 git -c safe.directory="$REPO" -C "$REPO" describe --tags --always > "$MNT/opt/borkedsight/VERSION" || :
 
 say "Inside the image"
-if [ -n "${INDI_CACHE:-}" ] && [ -s "$INDI_CACHE" ]; then cp "$INDI_CACHE" "$MNT/tmp/indi.tar.gz"; fi
+if [ -n "${INDI_CACHE:-}" ] && [ -s "$INDI_CACHE" ]; then cp "$INDI_CACHE" "$WORK/src/indi.tar.gz"; fi
 cat > "$MNT/tmp/provision.sh" <<EOF
 #!/bin/sh
 set -eu
@@ -97,18 +100,20 @@ id $SVC_USER >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/l
 cd /opt/borkedsight
 apt-get update -qq
 apt-get install -y -q --no-install-recommends curl unzip ca-certificates
-REPLACE_DEBIAN_INDI=1 CLEAN=1 ${INDI_CACHE:+INDI_CACHE=/tmp/indi.tar.gz} sh deploy/pi/build-indi.sh
+REPLACE_DEBIAN_INDI=1 ${INDI_CACHE:+INDI_CACHE=/root/src/indi.tar.gz} sh deploy/pi/build-indi.sh
 SKIP_SVBONY=1 sh deploy/pi/install-thirdparty.sh
-rm -rf /root/src
 BS_USER=$SVC_USER sh deploy/pi/setup-pi.sh
 apt-get clean
 EOF
 chroot "$MNT" /bin/sh /tmp/provision.sh
-if [ -n "${INDI_CACHE:-}" ] && [ -s "$MNT/tmp/indi.tar.gz" ]; then
+if [ -n "${INDI_CACHE:-}" ] && [ -s "$WORK/src/indi.tar.gz" ]; then
     mkdir -p "$(dirname "$INDI_CACHE")"
-    mv "$MNT/tmp/indi.tar.gz" "$INDI_CACHE"
+    mv "$WORK/src/indi.tar.gz" "$INDI_CACHE"
 fi
-rm -f "$MNT/tmp/indi.tar.gz"
+umount "$MNT/root/src"
+rmdir "$MNT/root/src"
+rm -rf "$WORK/src"
+df -h "$MNT" | tail -1 | awk '{print "Image root filesystem: " $3 " used, " $4 " free"}'
 
 say "Tidy up"
 rm -f "$MNT/tmp/provision.sh" "$MNT/usr/sbin/policy-rc.d"

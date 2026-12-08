@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04-arm      # native 64-bit ARM: no emulation needed
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0           # tags, for the version file in the image
 
@@ -37,7 +37,7 @@ jobs:
       - name: Restore the INDI build
         id: indi
         if: ${{ !inputs.rebuild_indi }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: indi-cache
           key: indi-${{ hashFiles('deploy/pi/build-indi.sh') }}-none
@@ -57,14 +57,14 @@ jobs:
 
       - name: Save the INDI build
         if: steps.indi.outputs.cache-matched-key != env.INDI_KEY
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: indi-cache
           key: ${{ env.INDI_KEY }}
 
       - name: Upload (manual runs)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
           path: |
