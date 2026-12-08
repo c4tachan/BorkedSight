@@ -131,3 +131,281 @@ def load_config(path: str | None) -> dict:
             _merge(cfg, json.load(f))
     cfg["data_dir"] = str(Path(os.path.expanduser(cfg["data_dir"])))
     return cfg
+
+
+# ------------------------------------------------------------------ settings page schema
+# Every setting in DEFAULTS, for the web page's settings form (tests check none is missing).
+# kind: "str", "int", "float", "bool", "choice" (one of `choices`), or "json" (a list or
+# object, typed as JSON). null: the setting may be empty (None).
+# locked: shown but not editable on the web page, because it names a program to run or a
+# directory to write to. Anyone on the network can open the page, so only the file sets them.
+
+def _field(path, kind, label, hint="", *, choices=None, null=False, locked=False) -> dict:
+    f = {"path": path, "kind": kind, "label": label, "hint": hint, "null": null, "locked": locked}
+    if choices is not None:
+        f["choices"] = choices
+    return f
+
+
+SECTIONS: list[tuple[str, str]] = [
+    ("optics", "Guide scope"),
+    ("camera", "Guide camera"),
+    ("mount", "Mount"),
+    ("solver", "Plate solver"),
+    ("centering", "Centering"),
+    ("focus", "Focus loop"),
+    ("standalone", "Standalone box"),
+    ("lx200", "Star-chart app (LX200)"),
+    ("web", "Web page"),
+    ("indi", "INDI server"),
+    ("display", "Status screen"),
+    ("", "Other"),
+]
+
+FIELDS: list[dict] = [
+    _field("optics.focal_length_mm", "float", "Guide scope focal length (mm)",
+           "The guide scope's, not the main scope's. Needed for reliable solving.", null=True),
+    _field("optics.pixel_size_um", "float", "Pixel size (µm)",
+           "Normally read from the camera's FITS header; set it if the header has none.", null=True),
+
+    _field("camera.device", "str", "Camera device", "Part of the guide camera's INDI device name"),
+    _field("camera.exposure_s", "float", "Exposure (s)"),
+    _field("camera.binning", "int", "Binning"),
+    _field("camera.timeout_margin_s", "float", "Exposure timeout margin (s)",
+           "How long past the exposure time to wait for a frame"),
+    _field("camera.retries", "int", "Retries", "Exposures retried after a stuck or failed frame"),
+    _field("camera.numbers", "json", "INDI number properties",
+           'Set at connect, e.g. {"CCD_CONTROLS": {"Gain": 40}}'),
+    _field("camera.switches", "json", "INDI switch properties",
+           'Set at connect: the switch to turn on, e.g. {"CCD_VIDEO_FORMAT": "FORMAT_RAW16"}'),
+
+    _field("mount.driver", "choice", "Mount connection",
+           '"indi": an INDI telescope driver. "lx200-serial": a Meade Autostar/LX200 handset '
+           "on a serial port (take its driver out of indiserver).",
+           choices=["indi", "lx200-serial"]),
+    _field("mount.device", "str", "INDI mount device", "The mount's full INDI device name"),
+    _field("mount.type", "choice", "Mount type",
+           'What star-chart apps are told. "auto": the INDI driver\'s alignment setting, '
+           "else equatorial.", choices=["auto", "altaz", "equatorial"]),
+    _field("mount.serial_port", "str", "Serial port", "lx200-serial only"),
+    _field("mount.serial_baud", "int", "Serial baud rate", "lx200-serial only"),
+    _field("mount.poll_interval_s", "float", "Position poll interval (s)", "lx200-serial only"),
+    _field("mount.serial_gap_s", "float", "Gap between serial commands (s)", "lx200-serial only"),
+    _field("mount.correction_mode", "choice", "Correction mode",
+           '"offset": never sync the mount; correct gotos ourselves. "sync": sync the mount '
+           "after each solve.", choices=["offset", "sync"]),
+    _field("mount.slew_timeout_s", "float", "Slew timeout (s)"),
+    _field("mount.settle_s", "float", "Settle time after a slew (s)"),
+    _field("mount.min_altitude_deg", "float", "Horizon limit (°)", "Gotos below this are refused"),
+    _field("mount.sync_when_lost", "bool", "Sync when lost",
+           '"Solve here" syncs a mount that reports no position (a rough one-point alignment)'),
+    _field("mount.align_method", "str", "Handset alignment method",
+           'The handset\'s Setup > Align menu item, e.g. "Easy" (serial handsets only)'),
+    _field("mount.align_solve_stars", "bool", "Plate-solve alignment stars"),
+    _field("mount.align_center_stars", "bool", "Center alignment stars"),
+    _field("mount.align_center_iterations", "int", "Alignment centering solves (max)"),
+    _field("mount.align_prompt_s", "float", "Alignment prompt wait (s)"),
+    _field("mount.align_timeout_s", "float", "Alignment timeout (s)"),
+
+    _field("solver.type", "choice", "Solver", choices=["astap", "astrometry"]),
+    _field("solver.executable", "str", "Solver program", "Empty: found automatically",
+           null=True, locked=True),
+    _field("solver.database_dir", "str", "ASTAP star database directory", "Empty: ASTAP's default",
+           null=True),
+    _field("solver.index_dir", "str", "astrometry.net index directory", "astrometry.net only",
+           null=True),
+    _field("solver.search_radius_deg", "json", "Search radius (°)",
+           "A list: the first is tried first, the next ones if it fails, e.g. [8, 30]"),
+    _field("solver.downsample", "int", "Downsample", "ASTAP -z; 0 = automatic"),
+    _field("solver.timeout_s", "float", "Solve timeout (s)"),
+    _field("solver.extra_args", "json", "Extra solver arguments", locked=True),
+
+    _field("centering.auto_center", "bool", "Center after each goto"),
+    _field("centering.tolerance_arcsec", "float", "Tolerance (″)"),
+    _field("centering.max_iterations", "int", "Maximum iterations"),
+    _field("centering.retry_exposure_factor", "float", "Retry exposure factor",
+           "Exposure multiplier when a solve fails"),
+
+    _field("focus.exposure_s", "float", "Default exposure (s)"),
+    _field("focus.max_minutes", "float", "Stop the loop after (minutes)"),
+
+    _field("standalone.connect_mount", "bool", "Connect the mount",
+           "At startup, and again after a power cycle"),
+    _field("standalone.unpark", "bool", "Unpark the mount", "Each time it's connected"),
+    _field("standalone.gps_device", "str", "GPS device",
+           'INDI GPS device the mount takes location and time from, e.g. "GPSD"', null=True),
+    _field("standalone.app_site_time", "bool", "Use the app's location and time"),
+    _field("standalone.system_time", "bool", "Send this box's clock to the mount",
+           "Only when the clock is synchronised"),
+    _field("standalone.site", "json", "Fixed site",
+           '{"lat": 45.0, "lon": -93.0} (degrees, east positive). Empty: none.', null=True),
+    _field("standalone.set_clock_command", "json", "Set-clock command", null=True, locked=True),
+
+    _field("lx200.epoch", "choice", "Coordinates the app sends",
+           "Most apps send JNow; recalibrate after changing it", choices=["jnow", "j2000"]),
+    _field("lx200.sync_calibrates", "bool", "App's Sync calibrates the boresight"),
+    _field("lx200.host", "str", "Listen address", '"0.0.0.0": every network interface'),
+    _field("lx200.port", "int", "Port"),
+
+    _field("web.host", "str", "Listen address", '"0.0.0.0": every network interface'),
+    _field("web.port", "int", "Port", "The page moves to this port after a restart"),
+
+    _field("indi.host", "str", "Host"),
+    _field("indi.port", "int", "Port"),
+
+    _field("display.type", "choice", "Screen",
+           '"pioled": Adafruit PiOLED; "ssd1306", "sh1106", "ssd1305": other 128-pixel-wide '
+           'OLEDs; "waveshare-2.23": the Waveshare 2.23" OLED HAT',
+           choices=[None, "pioled", "ssd1306", "sh1106", "ssd1305", "waveshare-2.23"]),
+    _field("display.height", "choice", "Height (pixels)", "Empty: what the screen type usually is",
+           choices=[None, 32, 64]),
+    _field("display.interface", "choice", "Interface", "Empty: what the screen type usually uses",
+           choices=[None, "i2c", "spi"]),
+    _field("display.bus", "int", "I2C bus", "I2C only"),
+    _field("display.address", "str", "I2C address", "I2C only"),
+    _field("display.spi_device", "str", "SPI device", "SPI only"),
+    _field("display.dc_gpio", "int", "Data/command GPIO (BCM)",
+           "SPI only. Empty: the screen type's (Waveshare: 24)", null=True),
+    _field("display.reset_gpio", "int", "Reset GPIO (BCM)",
+           "SPI only. Empty: the screen type's (Waveshare: 25)", null=True),
+    _field("display.brightness", "int", "Brightness (0-255)"),
+    _field("display.rotate", "bool", "Rotate 180°"),
+
+    _field("data_dir", "str", "Data directory", locked=True),
+]
+
+# Allowed ranges (inclusive) of the number settings, so the page can't save one that stops
+# BorkedSight from starting or makes no sense.
+RANGES: dict[str, tuple[float, float]] = {
+    "optics.focal_length_mm": (1, 10000), "optics.pixel_size_um": (0.1, 100),
+    "camera.exposure_s": (0.001, 3600), "camera.binning": (1, 8),
+    "camera.timeout_margin_s": (0, 3600), "camera.retries": (0, 20),
+    "mount.serial_baud": (300, 1000000), "mount.poll_interval_s": (0.1, 60),
+    "mount.serial_gap_s": (0, 10), "mount.slew_timeout_s": (1, 7200), "mount.settle_s": (0, 600),
+    "mount.min_altitude_deg": (-90, 90), "mount.align_center_iterations": (0, 50),
+    "mount.align_prompt_s": (0, 600), "mount.align_timeout_s": (1, 7200),
+    "solver.downsample": (0, 8), "solver.timeout_s": (1, 3600),
+    "centering.tolerance_arcsec": (1, 36000), "centering.max_iterations": (0, 50),
+    "centering.retry_exposure_factor": (1, 20),
+    "focus.exposure_s": (0.001, 3600), "focus.max_minutes": (0.1, 1440),
+    "lx200.port": (1, 65535), "web.port": (1, 65535), "indi.port": (1, 65535),
+    "display.bus": (0, 99), "display.brightness": (0, 255),
+    "display.dc_gpio": (0, 63), "display.reset_gpio": (0, 63),
+}
+for _f in FIELDS:
+    if _f["path"] in RANGES:
+        _f["min"], _f["max"] = RANGES[_f["path"]]
+
+FIELD_BY_PATH: dict[str, dict] = {f["path"]: f for f in FIELDS}
+
+
+def get_path(cfg: dict, path: str, default=None):
+    node = cfg
+    for k in path.split("."):
+        if not isinstance(node, dict) or k not in node:
+            return default
+        node = node[k]
+    return node
+
+
+def set_path(cfg: dict, path: str, value) -> None:
+    *parents, last = path.split(".")
+    node = cfg
+    for k in parents:
+        if not isinstance(node.get(k), dict):
+            node[k] = {}
+        node = node[k]
+    node[last] = value
+
+
+def check_value(field: dict, value):
+    """The value for `field`, checked and normalised; ValueError if it doesn't fit."""
+    kind, label = field["kind"], field["label"]
+    if value is None or (value == "" and kind != "str"):
+        if field["null"] or (kind == "choice" and None in field["choices"]):
+            return None
+        raise ValueError(f"{label}: a value is needed")
+    if kind == "str":
+        if not isinstance(value, str):
+            raise ValueError(f"{label}: text expected")
+        value = value.strip()
+        if not value:
+            if field["null"]:
+                return None
+            raise ValueError(f"{label}: a value is needed")
+        if field["path"] == "display.address":
+            try:
+                if not 0 <= int(value, 0) <= 0x7F:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f"{label}: an I2C address such as 0x3c") from None
+        return value
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"{label}: true or false expected")
+        return value
+    if kind in ("int", "float"):
+        if isinstance(value, str):
+            try:
+                value = float(value.strip())
+            except ValueError:
+                raise ValueError(f"{label}: a number expected") from None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value \
+                or value in (float("inf"), float("-inf")):
+            raise ValueError(f"{label}: a number expected")
+        if kind == "int":
+            if value != int(value):
+                raise ValueError(f"{label}: a whole number expected")
+            value = int(value)
+        if "min" in field and not field["min"] <= value <= field["max"]:
+            raise ValueError(f"{label}: between {field['min']:g} and {field['max']:g}")
+        return value
+    if kind == "choice":
+        if value not in field["choices"]:
+            raise ValueError(f"{label}: one of {', '.join(str(c) for c in field['choices'])}")
+        return value
+    if kind == "json":
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError as e:
+                raise ValueError(f"{label}: not valid JSON ({e})") from None
+        if value is None and field["null"]:
+            return None
+        default = get_path(DEFAULTS, field["path"])
+        want = type(default) if isinstance(default, (dict, list)) else (dict, list)
+        if not isinstance(value, want):
+            raise ValueError(f"{label}: {'a list' if want is list else 'an object'} expected")
+        _check_json_shape(field, value)
+        return value
+    raise ValueError(f"{label}: unknown kind {kind}")
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v \
+        and v not in (float("inf"), float("-inf"))
+
+
+def _check_json_shape(field: dict, value) -> None:
+    """The shapes the code using these settings expects."""
+    path, label = field["path"], field["label"]
+    if path == "solver.search_radius_deg":
+        if not value or not all(_is_number(r) and 0 < r <= 180 for r in value):
+            raise ValueError(f"{label}: a list of radii in degrees (0-180), e.g. [8, 30]")
+    elif path == "standalone.site":
+        if not isinstance(value, dict) or set(value) != {"lat", "lon"} \
+                or not all(_is_number(value[k]) for k in ("lat", "lon")) \
+                or not -90 <= value["lat"] <= 90 or not -180 <= value["lon"] <= 360:
+            raise ValueError(f'{label}: {{"lat": 45.0, "lon": -93.0}} (degrees, east positive)')
+    elif path == "camera.numbers":
+        for members in value.values():
+            if not isinstance(members, dict) or not all(_is_number(v) for v in members.values()):
+                raise ValueError(f'{label}: e.g. {{"CCD_CONTROLS": {{"Gain": 40}}}}')
+    elif path == "camera.switches":
+        for on in value.values():
+            ok = isinstance(on, str) \
+                or isinstance(on, list) and all(isinstance(v, str) for v in on) \
+                or isinstance(on, dict) and all(isinstance(v, bool) for v in on.values())
+            if not ok:
+                raise ValueError(f'{label}: each property gets the switch to turn on, a list of '
+                                 f'them, or {{"SWITCH": true, ...}}')

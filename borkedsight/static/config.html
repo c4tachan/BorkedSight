@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BorkedSight settings</title>
+<style>
+  /* Night-vision palette: red on black only (same as the control page). */
+  :root { --bg:#000; --panel:#140000; --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px 16px 96px; }
+  h1 { font-size: 18px; margin: 4px 0 12px; letter-spacing: .04em; }
+  h1 a { float: right; color: var(--fg); font-size: 14px; font-weight: 400; letter-spacing: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 8px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button { background: #000; color: var(--fg); border: 1px solid var(--fg); border-radius: 8px;
+           padding: 12px 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:active { background: var(--line); }
+  button:disabled { border-color: var(--line); color: var(--dim); cursor: default; }
+  button.quiet { border-color: var(--dim); color: var(--dim); font-weight: 400; }
+  button.wide { grid-column: 1 / -1; }
+  input, select, textarea { width: 100%; background: #000; color: var(--fg); border: 1px solid var(--dim);
+           border-radius: 6px; padding: 10px; font: inherit; }
+  input:disabled, select:disabled, textarea:disabled { color: var(--dim); border-color: var(--line); }
+  textarea { font: 13px/1.35 ui-monospace, monospace; resize: vertical; min-height: 2.6em; }
+  input[type=checkbox] { width: auto; transform: scale(1.4); margin: 4px 8px 4px 2px; }
+  .field { margin: 0 0 12px; }
+  .field label { display: block; margin-bottom: 4px; }
+  .field.check label { display: flex; align-items: center; }
+  .field.changed label { color: var(--hi); }
+  .hint { color: var(--dim); font-size: 13px; margin: 4px 0 0; }
+  .err { color: var(--hi); }
+  #banner:empty { display: none; }
+  #banner { border-color: var(--hi); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--line);
+         padding: 8px 16px; }
+  #bar .buttons { max-width: 640px; margin: 0 auto; grid-template-columns: 1fr 1fr 1fr; }
+  #msg { max-width: 640px; margin: 0 auto 6px; min-height: 1.2em; font-size: 13px; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <h1>BorkedSight settings <a href="/">Back to control</a></h1>
+
+  <section id="banner"></section>
+
+  <section>
+    <h2>Saved profiles</h2>
+    <p class="hint" style="margin-top:0">A profile is a whole saved configuration, e.g. one per telescope.
+      Activating one makes it the configuration BorkedSight runs with.</p>
+    <div class="row">
+      <select id="profiles" aria-label="Saved profiles"></select>
+      <button class="quiet" onclick="loadProfile()">Load into form</button>
+    </div>
+    <div class="buttons">
+      <button onclick="activateProfile()">Activate + restart</button>
+      <button class="quiet" onclick="deleteProfile()">Delete</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <input id="pname" placeholder="Profile name, e.g. 8in Dob" maxlength="40" autocomplete="off">
+      <button onclick="saveProfile()">Save form as profile</button>
+    </div>
+  </section>
+
+  <div id="form"></div>
+  <p class="hint">Settings shown greyed out (programs to run, the data directory) can only be changed in
+    the config file. Changes take effect when BorkedSight restarts; restarting doesn't move the mount.</p>
+</main>
+
+<div id="bar">
+  <div id="msg"></div>
+  <div class="buttons">
+    <button class="quiet" onclick="revert()">Revert</button>
+    <button id="save" onclick="save(false)">Save</button>
+    <button id="saverestart" onclick="save(true)">Save + restart</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let C = null;   // what GET /api/config returned
+// Settings that only matter for one kind of mount connection.
+const SHOW_IF = {
+  'mount.device': v => v['mount.driver'] === 'indi',
+  'mount.serial_port': v => v['mount.driver'] === 'lx200-serial',
+  'mount.serial_baud': v => v['mount.driver'] === 'lx200-serial',
+  'mount.poll_interval_s': v => v['mount.driver'] === 'lx200-serial',
+  'mount.serial_gap_s': v => v['mount.driver'] === 'lx200-serial',
+  'solver.database_dir': v => v['solver.type'] === 'astap',
+  'solver.index_dir': v => v['solver.type'] === 'astrometry',
+};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const idFor = path => 'f_' + path.replace(/\W/g, '_');
+const show = v => v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+
+function message(text, error) {
+  $('msg').innerHTML = text ? `<span class="${error ? 'err' : ''}">${esc(text)}</span>` : '';
+}
+
+async function api(name, body) {
+  const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
+  let j;
+  try { j = await r.json(); } catch (e) { j = { ok: false, error: `${r.status} ${await r.text()}` }; }
+  if (j.config) { C = j.config; renderMeta(); }
+  return j;
+}
+
+async function load() {
+  try { C = await (await fetch('/api/config')).json(); }
+  catch (e) { message('Can\'t load the settings: ' + e, true); return; }
+  renderForm(C.values);
+  renderMeta();
+}
+
+function renderMeta() {
+  const b = [];
+  if (C.error) b.push(`<div class="err">${esc(C.error)}</div>`);
+  if (!C.path) b.push('<div class="err">BorkedSight was started without a config file (-c), so settings can\'t be saved. Profiles still can.</div>');
+  else if (!C.writable) b.push(`<div class="err">${esc(C.path)} can't be written by the user BorkedSight runs as. Fix its owner (see README) to save here.</div>`);
+  if (C.restart_needed) b.push('<div>The saved settings differ from the ones running. <button class="wide" style="margin-top:8px;width:100%" onclick="restart()">Restart to use them</button></div>');
+  $('banner').innerHTML = b.join('');
+  const sel = $('profiles'), keep = sel.value;
+  sel.innerHTML = C.profiles.length
+    ? C.profiles.map(p => `<option value="${esc(p)}">${esc(p)}${p === C.active_profile ? ' (active)' : ''}</option>`).join('')
+    : '<option value="">no saved profiles</option>';
+  if (C.profiles.includes(keep)) sel.value = keep;
+  else if (C.active_profile) sel.value = C.active_profile;
+  const canSave = !!C.path && C.writable;
+  $('save').disabled = $('saverestart').disabled = !canSave;
+}
+
+function control(f, v) {
+  const id = idFor(f.path), dis = f.locked ? ' disabled' : '';
+  if (f.kind === 'bool')
+    return `<input type="checkbox" id="${id}"${v ? ' checked' : ''}${dis}>`;
+  if (f.kind === 'choice')
+    return `<select id="${id}"${dis}>` + f.choices.map(c =>
+      `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${c === null ? '(none)' : esc(c)}</option>`).join('') + '</select>';
+  if (f.kind === 'json')
+    return `<textarea id="${id}" rows="${show(v).length > 40 ? 3 : 1}" spellcheck="false"${dis}>${esc(show(v))}</textarea>`;
+  const num = f.kind === 'int' || f.kind === 'float';
+  return `<input id="${id}" ${num ? `type="number" inputmode="decimal" step="${f.kind === 'int' ? 1 : 'any'}"` : 'type="text" autocomplete="off" spellcheck="false"'}`
+    + ('min' in f ? ` min="${f.min}" max="${f.max}"` : '')
+    + ` value="${esc(show(v))}"${f.null ? ' placeholder="(none)"' : ''}${dis}>`;
+}
+
+function renderForm(values) {
+  const groups = C.sections.map(s => ({ ...s, fields: C.fields.filter(f =>
+    s.key ? f.path.startsWith(s.key + '.') : !f.path.includes('.')) }));
+  $('form').innerHTML = groups.filter(g => g.fields.length).map(g => `<section><h2>${esc(g.title)}</h2>` +
+    g.fields.map(f => {
+      const v = values[f.path], d = C.defaults[f.path];
+      const hint = [f.hint, f.locked ? 'Set in the config file.' : '',
+                    JSON.stringify(d) !== JSON.stringify(v) ? `Default: ${show(d) || '(none)'}` : ''].filter(Boolean).join(' ');
+      const lbl = `<label for="${idFor(f.path)}">` + (f.kind === 'bool' ? control(f, v) : '') + esc(f.label) + '</label>';
+      return `<div class="field${f.kind === 'bool' ? ' check' : ''}" data-path="${esc(f.path)}">${lbl}`
+        + (f.kind === 'bool' ? '' : control(f, v)) + (hint ? `<p class="hint">${esc(hint)}</p>` : '') + '</div>';
+    }).join('') + '</section>').join('');
+  for (const el of $('form').querySelectorAll('input, select, textarea'))
+    el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', changed);
+  changed();
+}
+
+function read(f) {
+  const el = $(idFor(f.path));
+  if (f.kind === 'bool') return el.checked;
+  if (f.kind === 'choice') return JSON.parse(el.value);
+  return el.value;       // the server checks and converts numbers and JSON
+}
+
+function formValues() {
+  const v = {};
+  for (const f of C.fields) if (!f.locked) v[f.path] = read(f);
+  return v;
+}
+
+function changed() {
+  const v = {};
+  for (const f of C.fields) v[f.path] = read(f);
+  let n = 0;
+  for (const f of C.fields) {
+    const div = document.querySelector(`.field[data-path="${f.path}"]`);
+    div.hidden = SHOW_IF[f.path] ? !SHOW_IF[f.path](v) : false;
+    const differs = show(v[f.path]) !== show(C.values[f.path]) && !(f.kind === 'json' && sameJson(v[f.path], C.values[f.path]));
+    div.classList.toggle('changed', differs);
+    n += differs;
+  }
+  message(n ? `${n} unsaved change${n > 1 ? 's' : ''}` : '');
+}
+
+function sameJson(text, value) {
+  try { return JSON.stringify(JSON.parse(text)) === JSON.stringify(value); } catch (e) { return false; }
+}
+
+async function save(andRestart) {
+  const j = await api('config', { values: formValues(), restart: andRestart });
+  if (j.config) renderForm(C.values);   // only there when it was saved
+  if (!j.ok) { message(j.error || 'Not saved', true); return; }
+  if (andRestart) waitForRestart(); else message('Saved. Restart to use the new settings.');
+}
+
+async function restart() {
+  const j = await api('restart');
+  if (!j.ok) { message(j.error, true); return; }
+  waitForRestart();
+}
+
+// The page is served by BorkedSight itself, so wait for it to come back.
+async function waitForRestart() {
+  message('Restarting…');
+  const before = C.instance;   // the old process answers until it has shut down
+  const port = C.values['web.port'];
+  if (String(port) !== location.port && !(location.port === '' && port === 80)) {
+    message(`Restarting… the page moves to port ${port}.`);
+    setTimeout(() => { location.port = port; }, 4000);
+    return;
+  }
+  await new Promise(r => setTimeout(r, 2000));
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await fetch('/api/config');
+      const j = r.ok ? await r.json() : null;
+      if (j && j.instance !== before) { C = j; renderForm(C.values); renderMeta(); message('Restarted with the saved settings.'); return; }
+    } catch (e) {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  message('BorkedSight hasn\'t come back: check its log (journalctl -u borkedsight).', true);
+}
+
+function revert() { renderForm(C.values); }
+
+const chosen = () => $('profiles').value;
+
+async function loadProfile() {
+  if (!chosen()) return;
+  const j = await api('profile-load', { name: chosen() });
+  if (!j.ok) { message(j.error, true); return; }
+  renderForm(C.values);       // so "changed" compares against what's saved...
+  for (const f of C.fields) {  // ...then fill in the profile
+    const el = $(idFor(f.path)), v = j.values[f.path];
+    if (f.kind === 'bool') el.checked = !!v;
+    else if (f.kind === 'choice') el.value = JSON.stringify(v);
+    else el.value = show(v);
+  }
+  $('pname').value = chosen();
+  changed();
+  message(`Loaded "${chosen()}" into the form: Save to use it.`);
+}
+
+async function activateProfile() {
+  if (!chosen() || !confirm(`Make "${chosen()}" the active configuration and restart BorkedSight?`)) return;
+  const j = await api('profile-activate', { name: chosen(), restart: true });
+  if (j.config) renderForm(C.values);
+  if (!j.ok) { message(j.error, true); return; }
+  waitForRestart();
+}
+
+async function deleteProfile() {
+  if (!chosen() || !confirm(`Delete the profile "${chosen()}"? The running configuration stays as it is.`)) return;
+  const j = await api('profile-delete', { name: chosen() });
+  message(j.ok ? 'Deleted.' : j.error, !j.ok);
+}
+
+async function saveProfile() {
+  const name = $('pname').value.trim();
+  if (!name) { message('Type a name for the profile first.', true); return; }
+  if (C.profiles.includes(name) && !confirm(`Replace the profile "${name}"?`)) return;
+  const j = await api('profile-save', { name, values: formValues() });
+  if (!j.ok) { message(j.error, true); return; }
+  $('profiles').value = name;
+  message(`Saved the form as "${name}".`);
+}
+
+load();
+</script>
+</body>
+</html>

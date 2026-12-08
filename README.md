@@ -181,8 +181,10 @@ everything below already installed:
    manifest that points at it.
 2. Before ejecting the card, you can change the hotspot's name and password in
    `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
-3. Boot the Pi, SSH in, and edit `/opt/borkedsight/config.json` (with `sudo`): camera,
-   mount and `optics.focal_length_mm`. Change the drivers in `/etc/default/borkedsight-indi`
+3. Boot the Pi and open its [settings page](#settings-page-and-profiles), `http://<pi>:8095/config`
+   (`http://10.42.0.1:8095/config` on the Pi's own hotspot), to set the camera, mount and
+   guide scope focal length, or SSH in and edit
+   `/opt/borkedsight/config.json`. Change the drivers in `/etc/default/borkedsight-indi`
    if needed, then `sudo systemctl restart indiserver borkedsight`.
 
 The image is built by GitHub Actions ([image.yml](.github/workflows/image.yml) and
@@ -347,6 +349,35 @@ versions, so BorkedSight looks them up each time.
 | `align_prompt_s` | How long the scope must be still (no slew, no ENTER) before a prompt on the screen is answered, default 3 s |
 | `align_timeout_s` | Give up after this long, default 600 s |
 
+## Settings page and profiles
+
+**Settings** at the top of the web page (`http://<box>:8095/config`) edits everything in
+`config.json`: guide scope focal length, camera, mount connection and type (alt-az or
+equatorial), solver, centering, the standalone options and so on. Read the hint
+under each setting; settings that differ from the default say what the default is.
+
+* **Save** writes `config.json`. Settings take effect when BorkedSight restarts: **Save +
+  restart** does both, and a banner offers a restart when the saved settings differ from the
+  running ones. Restarting doesn't move the mount, and it's refused while a goto, centering,
+  alignment, focus loop or joystick move is under way.
+* Values are checked before anything is saved (numbers must be in a sensible range, ports
+  1-65535). Only settings that differ from the defaults are added to the file, settings already in it
+  stay, and anything the page doesn't know about is kept.
+* **Profiles** are whole saved configurations, so the box can move between telescopes:
+  set the form up for one, type a name and **Save form as profile**. **Activate + restart**
+  makes a profile the running configuration; **Load into form** lets you look at or change
+  one first. Profiles are JSON files in `<data_dir>/profiles/` (`~/.local/share/borkedsight/profiles`
+  by default), so they can be copied between boxes.
+* Settings that name a program to run or a directory to write to (`solver.executable`,
+  `solver.extra_args`, `standalone.set_clock_command`, `data_dir`) are shown greyed out and
+  can only be changed in `config.json`, because anyone who can open the page could change
+  them. Activating a profile keeps the ones in `config.json`.
+* The service user must be able to write `config.json`. `setup-pi.sh` sees to that; on a Pi
+  image from before the settings page, run `sudo chown _borkedsight /opt/borkedsight/config.json`.
+  Started without `-c`, BorkedSight has no file to save to, but profiles still work.
+* If BorkedSight doesn't come back after a restart (a port already in use, say), the reason
+  is in `journalctl -u borkedsight`; fix `config.json` by hand.
+
 ## Connect your star-chart app
 
 Add a telescope in the app's telescope-control settings:
@@ -371,6 +402,8 @@ That's normal for LX200 equipment, and fine on your own Wi-Fi or the box's hotsp
 * **Change the hotspot password** on the standalone box. It defaults to `borkedsight` on
   every box. Set your own in `borkedsight-hotspot.txt` on the SD card's boot partition, or
   run `setup-pi.sh` with `HOTSPOT_PSK=...`.
+* The settings page can change the configuration (but not the programs BorkedSight runs),
+  so the same goes for it.
 * To limit a service to one interface, set `web.host` or `lx200.host` to that interface's
   address (`127.0.0.1` for the box itself only).
 
@@ -447,6 +480,7 @@ Gain and similar settings use the driver's property names. List them with
 | Goto refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
 | Goto refused "Mount not connected" | Check the mount is powered and plugged in; the log's "Standalone: mount not ready" line says why connecting failed. With `standalone.connect_mount` off, connect it in Ekos |
 | Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
+| Settings page: "can't be written by the user BorkedSight runs as" | `sudo chown <service user> config.json` (`_borkedsight` on the Pi image) |
 | `stellarmate.local` doesn't resolve on the phone | Phones often don't support `.local` names; use the IP address (`stellarmate.lan` also works if the phone uses the router's DNS) |
 
 ## Development
@@ -458,7 +492,8 @@ python -m unittest discover -s tests -t .
 The tests cover coordinate and plate-solution math, the LX200 protocol, the INDI stream
 parser, an end-to-end calibration and centering simulation, and the INDI client against a
 fake indiserver over TCP (stale-status races, stuck-exposure and driver-crash recovery,
-disconnected devices). GitHub Actions runs them on every push.
+disconnected devices), and the settings page's config file and profile handling. GitHub
+Actions runs them on every push.
 
 Run the tests on Linux (WSL works). Some serial-mount tests depend on 10 ms timing, which
 fails on Windows with Python older than 3.13 because its clock only advances in 15.6 ms
