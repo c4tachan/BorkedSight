@@ -1,0 +1,16 @@
+{
+  "mount":  { "device": "EQMod Mount", "min_altitude_deg": 5 },
+
+  "camera": { "device": "SV905", "exposure_s": 2.0 },
+
+  "optics": { "focal_length_mm": 120, "pixel_size_um": 3.75 },
+
+  "solver": { "type": "astap", "database_dir": "/opt/astap/d05" },
+
+  "standalone": {
+    "connect_mount": true,
+    "unpark": true,
+    "app_site_time": true,
+    "system_time": true
+  }
+}

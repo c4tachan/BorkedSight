@@ -125,6 +125,30 @@ sudo systemctl enable --now borkedsight
 journalctl -u borkedsight -f
 ```
 
+## Install on a Linux PC (Ubuntu, Debian, Mint)
+
+`deploy/linux/setup-linux.sh` installs INDI (on Ubuntu from the INDI project's PPA,
+including third-party drivers such as SVBONY), the current ASTAP and its D05 star
+database, and services that start indiserver and BorkedSight at boot:
+
+```bash
+git clone https://github.com/c4tachan/BorkedSight.git ~/BorkedSight
+cd ~/BorkedSight
+sh deploy/linux/setup-linux.sh       # SKIP_INDISERVER=1 if KStars/Ekos runs the drivers
+nano config.json                     # created from deploy/linux/config.example.json
+sudo nano /etc/default/borkedsight-indi   # the INDI drivers for your mount and camera
+sudo systemctl restart indiserver borkedsight
+```
+
+It needs Ubuntu 22.04, 24.04 or 26.04, Debian 12 or newer, or a derivative such as Linux
+Mint. The script adds you to the `dialout` group for serial mounts; log out and back in
+for that to take effect.
+
+**Setting up with an AI agent:** [AGENTS.md](AGENTS.md) tells coding agents (Claude Code,
+GitHub Copilot, Codex and others) how to set up and check a machine, and the safety rules
+they must follow, such as never moving the scope without your OK. Open the repo on the
+Linux machine, for example through VS Code Remote-SSH, and ask the agent to set it up.
+
 ## Standalone box (Raspberry Pi, no StellarMate)
 
 A Raspberry Pi Zero 2 W (or any Pi) with Raspberry Pi OS Lite (64-bit) can run BorkedSight
