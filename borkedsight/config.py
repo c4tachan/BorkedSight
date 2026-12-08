@@ -82,7 +82,16 @@ DEFAULTS: dict = {
         # Off: Sync only corrects the pointing offset, instantly.
         "sync_calibrates": True,
     },
-    "web": {"host": "0.0.0.0", "port": 8095},
+    # The web page, on the standard ports so a browser needs no port number. Ports below 1024
+    # need the service's permission (CAP_NET_BIND_SERVICE in borkedsight.service); without
+    # it, or if another web server has them, the page uses 8095 and 8443 instead.
+    "web": {
+        "host": "0.0.0.0",
+        "port": 80,
+        "https_port": 443,          # None: no HTTPS. Phones need it for the planetarium's Motion button
+        "cert_file": None,          # None: a self-signed certificate made in <data_dir>/tls
+        "key_file": None,
+    },
     # Setting the mount up. Ekos does some of this when its profile starts, but nothing
     # guarantees the mount gets connected, and a standalone box has no Ekos at all.
     "standalone": {
@@ -255,7 +264,14 @@ FIELDS: list[dict] = [
     _field("lx200.port", "int", "Port"),
 
     _field("web.host", "str", "Listen address", '"0.0.0.0": every network interface'),
-    _field("web.port", "int", "Port", "The page moves to this port after a restart"),
+    _field("web.port", "int", "Port", "80: no port in the address. The page moves to this port "
+           "after a restart"),
+    _field("web.https_port", "int", "HTTPS port",
+           "443: no port in the address. Phones need HTTPS for the planetarium's Motion button. "
+           "Empty: no HTTPS", null=True),
+    _field("web.cert_file", "str", "HTTPS certificate file",
+           "Empty: a self-signed one, made at the first start", null=True, locked=True),
+    _field("web.key_file", "str", "HTTPS key file", null=True, locked=True),
 
     _field("indi.host", "str", "Host"),
     _field("indi.port", "int", "Port"),
@@ -303,7 +319,8 @@ RANGES: dict[str, tuple[float, float]] = {
     "centering.tolerance_arcsec": (1, 36000), "centering.max_iterations": (0, 50),
     "centering.retry_exposure_factor": (1, 20),
     "focus.exposure_s": (0.001, 3600), "focus.max_minutes": (0.1, 1440),
-    "lx200.port": (1, 65535), "web.port": (1, 65535), "indi.port": (1, 65535),
+    "lx200.port": (1, 65535), "web.port": (1, 65535), "web.https_port": (1, 65535),
+    "indi.port": (1, 65535),
     "display.bus": (0, 99), "display.brightness": (0, 255),
     "display.dc_gpio": (0, 63), "display.reset_gpio": (0, 63),
 }

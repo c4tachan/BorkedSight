@@ -22,6 +22,7 @@ from .profiles import ConfigStore
 from .serialmount import make_mount
 from .solver import make_solver
 from .standalone import Standalone
+from .tls import server_context
 from .web import WebServer
 
 log = logging.getLogger("borkedsight")
@@ -58,7 +59,10 @@ async def run(cfg: dict, config_path: str | None = None) -> bool:
 
     await WebServer(ctl, indi, cfg["web"]["host"], int(cfg["web"]["port"]), preview_path,
                     ConfigStore(config_path, cfg), request_restart,
-                    sky_dir=cfg["planetarium"].get("dir") or data_dir / "planetarium").start()
+                    sky_dir=cfg["planetarium"].get("dir") or data_dir / "planetarium",
+                    https_port=cfg["web"].get("https_port"),
+                    ssl_context=server_context(cfg["web"], data_dir) if cfg["web"].get("https_port") else None,
+                    ).start()
     if not PREVIEW_AVAILABLE:
         log.info("numpy/Pillow not installed: web preview disabled")
 

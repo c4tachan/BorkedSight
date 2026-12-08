@@ -330,9 +330,10 @@ function drawOverlay() {
 
 // ------------------------------------------------------------------ motion
 // Point the phone at the sky to look around. Browsers only offer the compass and tilt to
-// secure (https) pages, so over plain http this button stays hidden.
+// secure (https) pages; over plain http the button offers to reopen this page over https
+// (BorkedSight's self-signed certificate: the phone warns the first time, that's expected).
 const motionOk = window.isSecureContext && 'DeviceOrientationEvent' in window;
-$('motion').hidden = !motionOk;
+$('motion').hidden = !('DeviceOrientationEvent' in window || 'ontouchstart' in window);
 let motion = false;
 function onOrient(e) {
   if (!stel || !motion) return;
@@ -343,7 +344,20 @@ function onOrient(e) {
   const v = [Math.cos(alt) * Math.cos(az), Math.cos(alt) * Math.sin(az), Math.sin(alt)];   // OBSERVED: x north, y east, z up
   stel.lookAt(v, 0.1);
 }
+function httpsUrl() {
+  const port = status && status.web && status.web.https_port;
+  if (!port) return null;
+  return `https://${location.hostname}${port === 443 ? '' : ':' + port}${location.pathname}`;
+}
 $('motion').onclick = async () => {
+  if (!motionOk) {
+    const url = httpsUrl();
+    if (!url) { alert('Motion needs HTTPS, and HTTPS is off on this box (web.https_port in Settings).'); return; }
+    if (confirm('Phones only allow motion control on secure pages. Open the https page? ' +
+                'The phone will warn about BorkedSight\'s own certificate: choose to continue (Advanced, then Proceed / Visit website).'))
+      location.href = url;
+    return;
+  }
   motion = !motion;
   $('motion').classList.toggle('on', motion);
   if (motion && typeof DeviceOrientationEvent.requestPermission === 'function') {

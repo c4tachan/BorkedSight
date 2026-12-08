@@ -237,4 +237,5 @@ class ConfigStore:
             "profiles": self.profiles(),
             "active_profile": self.active_profile(),
             "restart_needed": self.restart_needed(),
+            "running_web": {k: self.running.get("web", {}).get(k) for k in ("port", "https_port")},
         }

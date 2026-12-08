@@ -1,0 +1,214 @@
+"""The planetarium page's server side, and the web page's ports and HTTPS."""
+
+import asyncio
+import errno
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from borkedsight import tls, web
+from borkedsight.config import FIELD_BY_PATH, check_value, load_config
+from borkedsight.web import WebServer
+
+
+class FakeMount:
+    def __init__(self):
+        self.pos = (5.0, 20.0)
+        self.unset = False
+
+    def position(self):
+        return self.pos
+
+    def position_unset(self):
+        return self.unset
+
+
+class FakeController:
+    def __init__(self):
+        self.cfg = load_config(None)
+        self.mount = FakeMount()
+        self.synced, self.app_synced = [], []
+        self.busy, self.jogging, self.state = False, False, "idle"
+
+    def sync_to(self, ra, dec, announce=True):
+        self.synced.append((ra, dec))
+
+    async def app_sync(self, ra, dec):
+        self.app_synced.append((ra, dec))
+
+
+class SkyServerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.sky = self.tmp / "planetarium"
+        self.sky.mkdir()
+        self.ctl = FakeController()
+        self.web = WebServer(self.ctl, None, "127.0.0.1", 0, self.tmp / "p.jpg", sky_dir=self.sky)
+
+    def call(self, method, path, body=None):
+        status, ctype, payload = asyncio.run(self.web._route(method, path, json.dumps(body or {}).encode()))
+        return status, ctype, json.loads(payload) if ctype == "application/json" else payload
+
+    def install_engine(self):
+        (self.sky / "stellarium-web-engine.js").write_text("var StelWebEngine;")
+        (self.sky / "stellarium-web-engine.wasm").write_bytes(b"\0asm")
+        (self.sky / "skydata" / "stars" / "Norder0").mkdir(parents=True)
+        (self.sky / "skydata" / "stars" / "properties").write_text("type = stars\n")
+
+    def test_page_and_info(self):
+        status, ctype, page = self.call("GET", "/sky")
+        self.assertEqual(status, 200)
+        self.assertIn(b"StelWebEngine", page)
+        _, _, info = self.call("GET", "/api/sky")
+        self.assertFalse(info["engine"])               # not installed yet: the page says how
+        self.assertEqual(info["fov_circles_arcmin"], [30])
+        self.install_engine()
+        _, _, info = self.call("GET", "/api/sky")
+        self.assertTrue(info["engine"])
+        self.assertTrue(info["skydata"])
+
+    def test_serves_engine_files_with_their_types(self):
+        self.install_engine()
+        status, ctype, body = self.call("GET", "/sky/stellarium-web-engine.wasm")
+        self.assertEqual((status, ctype, body), (200, "application/wasm", b"\0asm"))
+        self.assertEqual(self.call("GET", "/sky/stellarium-web-engine.js")[1], "text/javascript")
+        status, ctype, body = self.call("GET", "/sky/skydata/stars/properties")
+        self.assertEqual((status, ctype), (200, "application/octet-stream"))
+        self.assertEqual(self.call("GET", "/sky/skydata/stars/Norder0")[0], 404)   # a directory
+        self.assertEqual(self.call("GET", "/sky/nothing.js")[0], 404)
+
+    def test_never_serves_files_outside_its_directory(self):
+        self.install_engine()
+        (self.tmp / "config.json").write_text('{"secret": 1}')
+        (self.sky / "link").symlink_to(self.tmp / "config.json")
+        for path in ["/sky/../config.json", "/sky/skydata/../../config.json", "/sky//etc/passwd",
+                     "/sky/link", "/sky/..\\config.json", "/sky/"]:
+            self.assertEqual(self.call("GET", path)[0], 404, path)
+        self.web.sky_dir = None
+        self.assertEqual(self.call("GET", "/sky/stellarium-web-engine.js")[0], 404)
+
+    def test_sync(self):
+        status, _, res = self.call("POST", "/api/sync", {"ra": "5.5", "dec": "-5.25", "epoch": "jnow"})
+        self.assertEqual(status, 200, res)
+        self.assertEqual(self.ctl.synced, [(5.5, -5.25)])
+        self.assertEqual(self.ctl.app_synced, [(5.5, -5.25)])    # which calibrates, like the app's Sync
+        self.ctl.mount.unset = True
+        status, _, res = self.call("POST", "/api/sync", {"ra": "5.5", "dec": "-5.25", "epoch": "jnow"})
+        self.assertEqual(status, 400)
+        self.assertIn("no position", res["error"])
+        self.ctl.mount.pos = None
+        self.assertIn("not connected", self.call("POST", "/api/sync", {"ra": "1", "dec": "1"})[2]["error"])
+        self.assertEqual(len(self.ctl.synced), 1)
+
+    def test_fov_circles_setting(self):
+        F = FIELD_BY_PATH["planetarium.fov_circles_arcmin"]
+        self.assertEqual(check_value(F, "[20, 52.5]"), [20, 52.5])
+        self.assertEqual(check_value(F, "[]"), [])
+        for bad in ["[0]", "[-5]", '["a"]', "{}", "[5000]"]:
+            with self.assertRaises(ValueError, msg=bad):
+                check_value(F, bad)
+
+
+def http_get(port, path, ctx=None):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw, \
+            (ctx.wrap_socket(raw, server_hostname="localhost") if ctx else raw) as s:
+        s.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    return head.decode(), body
+
+
+class PortsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_low_port_falls_back(self):
+        real = asyncio.start_server
+        tried = []
+
+        async def start_server(handler, host, port, ssl=None):
+            tried.append(port)
+            if port == 80:
+                raise OSError(errno.EACCES, "Permission denied")
+            return await real(handler, host, port, ssl=ssl)
+
+        async def go():
+            srv = WebServer(FakeController(), None, "127.0.0.1", 80, self.tmp / "p.jpg")
+            with mock.patch.object(web.asyncio, "start_server", start_server), \
+                    mock.patch.dict(web.FALLBACK_PORTS, {"http": 0}):
+                await srv.start()
+            port = srv.ports["http"]
+            head, body = await asyncio.to_thread(http_get, port, "/sky")
+            srv.close()
+            return port, head, body
+        port, head, body = asyncio.run(go())
+        self.assertEqual(tried, [80, 0])
+        self.assertGreater(port, 0)
+        self.assertIn("200 OK", head)
+        self.assertIn(b"StelWebEngine", body)
+
+    def test_other_errors_and_high_ports_dont_fall_back(self):
+        async def start_server(handler, host, port, ssl=None):
+            raise OSError(errno.EADDRINUSE, "in use")
+
+        async def go():
+            srv = WebServer(FakeController(), None, "127.0.0.1", 9000, self.tmp / "p.jpg")
+            with mock.patch.object(web.asyncio, "start_server", start_server):
+                await srv.start()
+        with self.assertRaises(OSError):
+            asyncio.run(go())
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs the openssl program")
+    def test_https_with_a_self_signed_certificate(self):
+        ctx = tls.server_context({"https_port": 443}, self.tmp)
+        self.assertIsNotNone(ctx)
+        key = self.tmp / "tls" / "key.pem"
+        self.assertEqual(os.stat(key).st_mode & 0o077, 0)        # the key is private
+        cert_before = (self.tmp / "tls" / "cert.pem").read_bytes()
+        tls.server_context({}, self.tmp)                          # kept, not remade
+        self.assertEqual((self.tmp / "tls" / "cert.pem").read_bytes(), cert_before)
+
+        async def go():
+            srv = WebServer(FakeController(), None, "127.0.0.1", 0, self.tmp / "p.jpg")
+            await srv._listen("https", 0, ctx)      # port 0: any free one
+            client = ssl.create_default_context()
+            client.load_verify_locations(self.tmp / "tls" / "cert.pem")   # trusts exactly this one
+            head, body = await asyncio.to_thread(http_get, srv.ports["https"], "/sky", client)
+            srv.close()
+            return head, body
+        head, body = asyncio.run(go())
+        self.assertIn("200 OK", head)
+        self.assertIn(b"StelWebEngine", body)
+
+    def test_no_openssl_means_no_https(self):
+        with mock.patch.object(tls.subprocess, "run", side_effect=FileNotFoundError("openssl")), \
+                self.assertLogs("borkedsight.tls", "WARNING") as logs:
+            self.assertIsNone(tls.server_context({}, self.tmp))
+        self.assertIn("openssl", logs.output[0])
+        with mock.patch.object(tls.subprocess, "run",
+                               side_effect=subprocess.CalledProcessError(1, "openssl", stderr=b"bad")), \
+                self.assertLogs("borkedsight.tls", "WARNING"):
+            self.assertIsNone(tls.server_context({}, self.tmp))
+        self.assertFalse((self.tmp / "tls" / "key.pem").exists())
+
+    def test_given_certificate_files_that_dont_load(self):
+        with self.assertLogs("borkedsight.tls", "WARNING"):
+            self.assertIsNone(tls.server_context({"cert_file": str(self.tmp / "no.pem"),
+                                                  "key_file": str(self.tmp / "no.key")}, self.tmp))
+
+
+if __name__ == "__main__":
+    unittest.main()

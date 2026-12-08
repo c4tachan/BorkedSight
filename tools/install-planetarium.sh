@@ -58,4 +58,4 @@ for f in stellarium-web-engine.js stellarium-web-engine.wasm skydata/stars/prope
     [ -e "$DEST/$f" ] || { echo "Missing $DEST/$f: is $TARBALL a planetarium build?"; exit 1; }
 done
 echo "Installed the planetarium in $DEST. If that isn't <data_dir>/planetarium, set"
-echo "planetarium.dir in config.json, then restart BorkedSight and open http://<box>:8095/sky"
+echo "planetarium.dir in config.json, then restart BorkedSight and open http://<box>/sky"

@@ -294,6 +294,49 @@ class CenteringTests(unittest.TestCase):
             await ctl.joystick(0, 0)
         asyncio.run(scenario())
 
+    def test_planetarium_status(self):
+        async def scenario():
+            ctl = self.make_controller()
+            st = ctl.status()
+            self.assertIsNone(st["guide_frame"])
+            self.assertIsNone(st["site"])
+            self.cfg["standalone"]["site"] = {"lat": 45.0, "lon": 267.0}   # east longitude, wrapped
+            self.assertEqual(ctl.status()["site"], [45.0, -93.0])
+            self.mount.observer = (50.0, 10.0)                           # the mount's own wins
+            self.assertEqual(ctl.status()["site"], [50.0, 10.0])
+            self.mount.observer = None
+
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            self.assertIsNone(ctl.calibrate(star, "Betelgeuse"))   # the boresight is off-center
+            await self.finish(ctl)
+            self.assertIsNone(ctl.goto(4.0, 25.0))
+            await self.finish(ctl)
+            st = ctl.status()
+            # Pointing in J2000 for the sky chart: what the app is told, precessed back.
+            ra2k, dec2k = jnow_to_j2000(*ctl.reported_position())
+            self.assertAlmostEqual(st["pointing_j2000"][0], ra2k, places=6)
+            self.assertAlmostEqual(st["pointing_j2000"][1], dec2k, places=6)
+            self.assertGreater(abs(st["pointing_j2000"][0] - st["pointing"]["ra"]), 0.01)   # precessed
+            # The guide frame around the main scope: [east, north] arcminutes per corner.
+            corners = st["guide_frame"]
+            self.assertEqual(len(corners), 4)
+            side = lambda a, b: math.dist(corners[a], corners[b])
+            self.assertAlmostEqual(side(0, 1), WIDTH * 3.87 / 60, delta=0.2)
+            self.assertAlmostEqual(side(1, 2), HEIGHT * 3.87 / 60, delta=0.2)
+            # The guide image's center is where the boresight's offset says, turned by the
+            # frame's rotation: (905, 212) is right of and above center in pixels.
+            cx = sum(c[0] for c in corners) / 4
+            cy = sum(c[1] for c in corners) / 4
+            dx, dy = (WIDTH + 1) / 2 - TRUE_BORESIGHT[0], (HEIGHT + 1) / 2 - TRUE_BORESIGHT[1]
+            c, s = math.cos(ROTATION), math.sin(ROTATION)
+            # Sky offsets from the simulated CD matrix (degrees -> arcmin; xi points east). A
+            # linear estimate, and the corners' mean isn't exactly the center on the sphere.
+            want = ((-c * dx + s * dy) * 3.87 / 60, (s * dx + c * dy) * 3.87 / 60)
+            self.assertAlmostEqual(cx, want[0], delta=0.15)
+            self.assertAlmostEqual(cy, want[1], delta=0.15)
+        asyncio.run(scenario())
+
     def test_calibrate_then_center(self):
         async def scenario():
             ctl = self.make_controller()

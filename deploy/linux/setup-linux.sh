@@ -28,7 +28,7 @@ command -v apt-get >/dev/null || die "only Debian and Ubuntu (apt) are supported
 say "Packages"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-    python3 python3-numpy python3-pil curl unzip ca-certificates
+    python3 python3-numpy python3-pil curl unzip ca-certificates openssl
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
     || die "BorkedSight needs Python 3.10 or newer; this system has $(python3 -V 2>&1)"
 
@@ -98,7 +98,7 @@ say "Firewall"
 if command -v ufw >/dev/null && sudo ufw status 2>/dev/null | grep -q "Status: active"; then
     echo "ufw is on. To let phones on your network reach BorkedSight:"
     echo "  sudo ufw allow 4030/tcp   # star-chart apps (LX200)"
-    echo "  sudo ufw allow 8095/tcp   # web page"
+    echo "  sudo ufw allow 80,443/tcp # web page (8095,8443 if another web server has 80 and 443)"
 else
     echo "no active ufw firewall"
 fi
@@ -113,4 +113,5 @@ else
     echo "3. Start: sudo systemctl restart indiserver borkedsight"
 fi
 echo "4. Watch the log: journalctl -u borkedsight -f"
-echo "5. Open http://$(hostname -I 2>/dev/null | cut -d' ' -f1):8095/ on your phone."
+echo "5. Open http://$(hostname -I 2>/dev/null | cut -d' ' -f1)/ on your phone (if another web server"
+echo "   has port 80, the log says BorkedSight moved to port 8095)."

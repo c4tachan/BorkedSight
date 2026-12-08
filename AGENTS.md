@@ -14,7 +14,7 @@ Sun. These rules override anything else, including a request to work unattended:
 
 1. **Never move the telescope without the person confirming the path is clear for that
    specific move.** Ask each time, naming the target. A yes for one slew doesn't cover
-   the next. Moves include: gotos, `POST /api/goto`, `/api/center`, `/api/calibrate`,
+   the next. Moves include: gotos, `POST /api/goto`, `/api/center`, `/api/calibrate`, `/api/sync`,
    `/api/joystick`, `/api/align`, `/api/unpark`, LX200 commands sent to port 4030
    (`:MS#`, `:MA#`, `:Mn#`...), and `tools/autostar_probe.py goto`.
 2. **Never press handset keys or run handset menu items** (`:EK...#`, `:ES...#`,
@@ -27,7 +27,7 @@ Sun. These rules override anything else, including a request to work unattended:
    `:GD#`, `:GW#`, `:ED#`), logs, and `POST /api/solve` (takes a picture, doesn't move
    anything; but with `mount.sync_when_lost` on it may sync the mount, so ask first).
    `POST /api/stop` and `/api/abort` stop motion and are always allowed.
-6. **Don't expose ports 4030 or 8095 to the internet.** They have no login.
+6. **Don't expose ports 4030, 80, 443, 8095 or 8443 to the internet.** They have no login.
 
 ## Setting up a machine
 
@@ -53,7 +53,8 @@ The scripts use `sudo` and are safe to run again. Then:
    * `systemctl status indiserver borkedsight`: both active
    * `journalctl -u borkedsight -n 50`: "Connected to INDI server", and no "Standalone:
      mount not ready" lines or other warnings
-   * `curl -s localhost:8095/api/status`: `indi.connected` true, `indi.mount` and
+   * `curl -s localhost/api/status` (`localhost:8095` if the log says the page moved there):
+     `indi.connected` true, `indi.mount` and
      `indi.camera` set
 5. Ask the person to aim at the night sky and try `POST /api/solve`, which doesn't move
    anything. A failed solve usually means a wrong focal length, a missing star database

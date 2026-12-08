@@ -212,10 +212,16 @@ async function restart() {
 async function waitForRestart() {
   message('Restarting…');
   const before = C.instance;   // the old process answers until it has shut down
-  const port = C.values['web.port'];
-  if (String(port) !== location.port && !(location.port === '' && port === 80)) {
-    message(`Restarting… the page moves to port ${port}.`);
-    setTimeout(() => { location.port = port; }, 4000);
+  // A changed port (of the protocol this page came over) moves the page. Comparing with the
+  // running setting rather than location.port: the page may be on a fallback port (8095).
+  const https = location.protocol === 'https:';
+  const key = https ? 'https_port' : 'port';
+  const want = C.values['web.' + key], was = (C.running_web || {})[key];
+  if (want !== was) {
+    const to = want == null ? `http://${location.hostname}${C.values['web.port'] === 80 ? '' : ':' + C.values['web.port']}`
+      : `${location.protocol}//${location.hostname}${want === (https ? 443 : 80) ? '' : ':' + want}`;
+    message(`Restarting… the page moves to ${to}/`);
+    setTimeout(() => { location.href = to + location.pathname; }, 4000);
     return;
   }
   await new Promise(r => setTimeout(r, 2000));

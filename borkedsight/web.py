@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
+import ssl
 from pathlib import Path
 
 from .coords import j2000_to_jnow, parse_sexagesimal
@@ -14,6 +16,10 @@ log = logging.getLogger(__name__)
 PAGE = Path(__file__).with_name("static") / "index.html"
 CONFIG_PAGE = Path(__file__).with_name("static") / "config.html"
 SKY_PAGE = Path(__file__).with_name("static") / "sky.html"
+
+# Where the page goes when a port below 1024 (80, 443) can't be used: BorkedSight started by
+# hand rather than by its service (which is allowed low ports), or another web server has it.
+FALLBACK_PORTS = {"http": 8095, "https": 8443}
 
 # The planetarium's files, by extension. Sky data tiles (.eph), "properties" files and the
 # rest are plain bytes to the engine; .gz files are unpacked by the engine itself, so they
@@ -28,16 +34,47 @@ ENGINE_FILES = ("stellarium-web-engine.js", "stellarium-web-engine.wasm")
 
 class WebServer:
     def __init__(self, controller, indi, host: str, port: int, preview_path: Path,
-                 store=None, restart=None, sky_dir: Path | None = None):
+                 store=None, restart=None, sky_dir: Path | None = None,
+                 https_port: int | None = None, ssl_context: ssl.SSLContext | None = None):
         self.ctl, self.indi, self.host, self.port = controller, indi, host, port
+        self.https_port = https_port if ssl_context is not None else None
+        self.ssl_context = ssl_context
+        self.ports: dict[str, int | None] = {"http": None, "https": None}   # what's listening
+        self._servers: list = []
         self.sky_dir = Path(sky_dir).expanduser() if sky_dir else None
         self.preview_path = Path(preview_path)
         self.store = store          # profiles.ConfigStore: the settings page
         self.restart = restart      # called to restart BorkedSight with the saved settings
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, self.host, self.port)
-        log.info("Web UI on http://%s:%s/", self.host, self.port)
+        await self._listen("http", self.port, None)
+        if self.https_port:
+            try:
+                await self._listen("https", self.https_port, self.ssl_context)
+            except OSError as e:
+                log.warning("HTTPS off: %s", e)   # the page still works over http
+
+    def close(self) -> None:
+        for server in self._servers:
+            server.close()
+
+    async def _listen(self, scheme: str, port: int, ctx) -> None:
+        try:
+            server = await asyncio.start_server(self._handle, self.host, port, ssl=ctx)
+        except OSError as e:
+            fallback = FALLBACK_PORTS[scheme]
+            if not 0 < port < 1024 or port == fallback or e.errno not in (errno.EACCES, errno.EADDRINUSE):
+                raise
+            why = "is in use by another program" if e.errno == errno.EADDRINUSE else \
+                "needs permission (the borkedsight service has it; started by hand, it doesn't)"
+            log.warning("Port %s %s: the web page uses port %s instead", port, why, fallback)
+            port = fallback
+            server = await asyncio.start_server(self._handle, self.host, port, ssl=ctx)
+        self._servers.append(server)
+        port = server.sockets[0].getsockname()[1] if server.sockets else port   # port 0: the one given
+        self.ports[scheme] = port
+        default = {"http": 80, "https": 443}[scheme]
+        log.info("Web UI on %s://%s%s/", scheme, self.host, "" if port == default else f":{port}")
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -51,7 +88,7 @@ class WebServer:
             path = target.split("?", 1)[0]
             status, ctype, payload = await self._route(method, path, body)
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError,
-                ConnectionError, ValueError):
+                ConnectionError, ssl.SSLError, ValueError):
             writer.close()
             return
         except Exception as e:
@@ -66,7 +103,7 @@ class WebServer:
                      f"Connection: close\r\n\r\n".encode() + payload)
         try:
             await writer.drain()
-        except ConnectionError:
+        except (ConnectionError, ssl.SSLError):
             pass  # phone locked its screen / dropped Wi-Fi mid-request
         finally:
             writer.close()
@@ -91,6 +128,7 @@ class WebServer:
             st["indi"] = {"connected": self.indi.connected, "devices": self.indi.devices(),
                           "mount": self.ctl.mount.device, "camera": self.ctl.camera.device,
                           "messages": self.indi.messages[-10:]}
+            st["web"] = self.ports
             return _json(st)
         if method == "GET" and path == "/preview.jpg":
             if self.preview_path.exists():
