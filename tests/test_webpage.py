@@ -92,7 +92,7 @@ class ControlPageTest(unittest.TestCase):
         body = self._function("refresh")
         guard = body.index("if (seq < refreshMin) return;")
         self.assertLess(guard, body.index("'offline'"))     # errors too
-        self.assertLess(guard, body.index("focusState(seq, s)"))
+        self.assertLess(guard, body.index("focusState(s)"))
 
     def test_status_asked_for_before_an_action_is_answered_is_not_shown(self):
         # e.g. a poll from before Stop must not show the focus loop running again
@@ -107,19 +107,22 @@ class ControlPageTest(unittest.TestCase):
         self.assertIn("act('stop'", body)
         self.assertIn("act('focus'", body)
 
-    def test_an_accepted_focus_start_counts_as_running_until_the_status_says_otherwise(self):
-        # The server first lets the task it replaced clean up, so "focusing" can show late.
+    def test_focus_button_follows_the_task_number_of_the_loop(self):
+        # The status names the focus loop's task while the current task is one; the button
+        # shows exactly that (not the state, which can say "focusing" while a task that
+        # replaced the loop waits for its cleanup), and Stop names the task it shows.
         toggle = self._function("toggleFocus")
-        self.assertIn("act('focus', { exposure_s: $('fexp').value }, false)", toggle)  # no refresh yet...
-        self.assertLess(toggle.index("focusPending = true"), toggle.index("await refresh()"))  # ...until this
-        self.assertIn("focusPending = false", toggle.split("act('stop'")[0])
+        self.assertIn("act('focus', { exposure_s: $('fexp').value }, false)", toggle)
+        self.assertIn("runningTask = j.task", toggle)       # shown running at once after a start
+        self.assertIn("const task = runningTask", toggle)
+        self.assertIn("act('stop', { task }, false)", toggle)
         # The tap lock covers the start/stop request only, not the status refresh after it.
-        self.assertIn("act('stop', null, false)", toggle)
         self.assertLess(toggle.index("focusSending = false"), toggle.index("await refresh()"))
         self.assertEqual(toggle.count("await refresh()"), 1)
         state = self._function("focusState")
-        self.assertIn("seq > focusPendingAfter", state)    # only a status asked for afterwards ends it
-        self.assertIn("|| focusPending", state)
+        self.assertIn("runningTask = s.focus_task || 0", state)
+        self.assertNotIn("s.state", state)
+        self.assertNotIn("performance.now()", toggle + state)   # no timers: the task number decides
 
     def test_tabs_are_one_tab_stop_with_arrow_keys(self):
         self.assertIn("b.tabIndex = on ? 0 : -1", self._function("showTab"))

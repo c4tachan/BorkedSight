@@ -99,8 +99,11 @@ class WebServer:
         elif action == "focus":
             exp = args.get("exposure_s")
             err = self.ctl.focus(None if exp in (None, "") else float(exp))
+            if err is None:      # which task is the loop: the page shows it running while it's current
+                return _json({"ok": True, "error": None, "task": self.ctl.task_id})
         elif action == "stop":
-            await self.ctl.stop()
+            task = args.get("task")   # only stop that task, if given (see Controller.stop)
+            await self.ctl.stop(None if task in (None, "") else int(task))
         elif action == "solve":
             self.ctl.solve_here()
         elif action == "align":

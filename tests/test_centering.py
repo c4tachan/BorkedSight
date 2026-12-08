@@ -1,6 +1,7 @@
 """End-to-end simulation: misaligned guide scope + mount pointing error, no hardware."""
 
 import asyncio
+import json
 import math
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from borkedsight.coords import (alt_az, clamp_dec, j2000_to_jnow, jnow_to_j2000,
                                 separation_deg)
 from borkedsight.solver import SolveError, SolveResult
 from borkedsight.wcs import TanWcs
+from borkedsight.web import WebServer
 
 WIDTH, HEIGHT = 1280, 960
 TRUE_BORESIGHT = (905.0, 212.0)   # main scope is ~ 0.4 deg off the guide-image center
@@ -746,6 +748,80 @@ class CenteringTests(unittest.TestCase):
             await ctl.stop()
             self.assertIn(("aborted", 0.5), self.camera.log)
             self.assertEqual((ctl.state, ctl.detail), ("idle", "stopped"))
+            self.assertFalse(ctl.busy)
+        asyncio.run(scenario())
+
+    def test_stop_with_a_task_number_stops_only_that_task(self):
+        """The web page's focus button names the loop it started: if a solve (or a goto from
+        the app) has replaced that loop meanwhile, the stop mustn't cancel the new task."""
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=1.0, abort_s=0.01))
+            self.assertIsNone(ctl.focus(0.5))
+            loop_task = ctl.task_id
+            await asyncio.sleep(0.01)                 # let each task get going
+            ctl.solve_here()
+            solve_task = ctl.task_id
+            await asyncio.sleep(0.01)
+            self.assertEqual(solve_task, loop_task + 1)
+            self.assertEqual(ctl.status()["task"], solve_task)
+            await ctl.stop(loop_task)                 # the loop is gone: nothing to stop
+            self.assertTrue(ctl.busy)
+            self.assertNotEqual(ctl.detail, "stopped")
+            await ctl.stop(solve_task)
+            self.assertFalse(ctl.busy)
+            self.assertEqual((ctl.state, ctl.detail), ("idle", "stopped"))
+        asyncio.run(scenario())
+
+    def test_task_numbers_differ_between_runs(self):
+        # A page left open across a restart mustn't be able to stop a task of the new run.
+        a, b = self.make_controller(), self.make_controller()
+        self.assertNotEqual(a.task_id, b.task_id)
+        self.assertLess(max(a.task_id, b.task_id), 2**53)    # exact in JavaScript
+        self.assertIsNone(a.status()["focus_task"])
+
+    def test_status_names_the_focus_loop_task_only_while_it_is_current(self):
+        """A task replacing a running loop shows "focusing" until the loop has cleaned up; the
+        status mustn't call it the focus loop then, or the page's Stop would cancel it."""
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=1.0, abort_s=0.3))
+            self.assertIsNone(ctl.status()["focus_task"])
+            ctl.focus(0.5)
+            loop_task = ctl.task_id
+            self.assertEqual(ctl.status()["focus_task"], loop_task)   # before it even says "focusing"
+            while ("start", 0.5) not in self.camera.log:
+                await asyncio.sleep(0.01)
+            self.assertEqual((ctl.state, ctl.status()["focus_task"]), ("focusing", loop_task))
+            ctl.solve_here()                          # the loop's exposure now takes 0.3 s to abort
+            await asyncio.sleep(0.05)
+            st = ctl.status()
+            self.assertEqual((st["state"], st["busy"]), ("focusing", True))   # the cleanup window
+            self.assertEqual(st["task"], loop_task + 1)
+            self.assertIsNone(st["focus_task"])
+            await ctl.stop(loop_task)                 # what the page's button would send
+            self.assertTrue(ctl.busy)                 # the solve goes on
+            await ctl.stop()
+            self.assertIsNone(ctl.status()["focus_task"])
+        asyncio.run(scenario())
+
+    def test_web_focus_reply_names_its_task_and_stop_passes_it_on(self):
+        async def scenario():
+            ctl = self.make_controller(FakePreviewer(), SimCamera(delay=1.0, abort_s=0.01))
+            web = WebServer(ctl, mock.Mock(connected=True, messages=[], devices=lambda: []),
+                            "127.0.0.1", 0, Path(self.tmp.name) / "p.jpg")
+
+            async def call(method, path, body=None):
+                status, _, payload = await web._route(method, path, json.dumps(body or {}).encode())
+                return status, json.loads(payload)
+            status, j = await call("POST", "/api/focus", {"exposure_s": 0.5})
+            self.assertEqual((status, j["ok"], j["task"]), (200, True, ctl.task_id))
+            self.assertEqual((await call("GET", "/api/status"))[1]["task"], j["task"])
+            await asyncio.sleep(0.01)
+            ctl.solve_here()                          # replaces the loop
+            await asyncio.sleep(0.01)
+            status, k = await call("POST", "/api/stop", {"task": j["task"]})
+            self.assertEqual((status, k["ok"]), (200, True))
+            self.assertTrue(ctl.busy)                 # the solve goes on
+            await call("POST", "/api/stop", {})       # no task named: stops whatever runs
             self.assertFalse(ctl.busy)
         asyncio.run(scenario())
 
