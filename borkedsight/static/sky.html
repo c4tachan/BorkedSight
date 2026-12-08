@@ -509,14 +509,53 @@ function drawOverlay() {
 const motionOk = window.isSecureContext && 'DeviceOrientationEvent' in window;
 $('motion').hidden = !('DeviceOrientationEvent' in window || 'ontouchstart' in window);
 let motion = false;
+let motionWant = null, motionView = null, motionLast = 0, motionFrame = 0, compassOffset = null;
+const wrap180 = d => ((d + 540) % 360) - 180;
+
+// Where the back of the phone points: [azimuth, altitude] in degrees, from all three angles,
+// so it's right however the phone is held (tilted sideways, landscape), and steady when it's
+// held up at the sky, where alpha on its own jumps. It's minus the third column of the
+// phone's rotation Rz(alpha) Rx(beta) Ry(gamma), in east, north, up.
+function backAzAlt(e) {
+  const a = e.alpha * D2R, b = e.beta * D2R, g = e.gamma * D2R;
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+  const east = -(ca * sg + sa * sb * cg), north = -(sa * sg - ca * sb * cg), up = -(cb * cg);
+  return [Math.atan2(east, north) * R2D, Math.asin(Math.max(-1, Math.min(1, up))) * R2D];
+}
+
 function onOrient(e) {
-  if (!stel || !motion) return;
-  const heading = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute ? 360 - e.alpha : null);
-  if (heading == null || e.beta == null) return;
-  // Phone held up in portrait, looking through the screen: beta 90 = horizon.
-  const alt = (e.beta - 90) * D2R, az = heading * D2R;
-  const v = [Math.cos(alt) * Math.cos(az), Math.cos(alt) * Math.sin(az), Math.sin(alt)];   // OBSERVED: x north, y east, z up
-  stel.lookAt(v, 0.1);
+  if (!stel || !motion || e.alpha == null || e.beta == null || e.gamma == null) return;
+  let [az, alt] = backAzAlt(e);
+  if (e.webkitCompassHeading != null) {
+    // iPhone: alpha comes from the gyro, quick but with no fixed north; the compass heading
+    // is true to north but slow. Move with the gyro, and let the compass slowly set north.
+    const want = wrap180(e.webkitCompassHeading - az);
+    compassOffset = compassOffset == null ? want : compassOffset + 0.02 * wrap180(want - compassOffset);
+    az += compassOffset;
+  } else if (!e.absolute) return;
+  const A = az * D2R, h = alt * D2R;
+  motionWant = [Math.cos(h) * Math.cos(A), Math.cos(h) * Math.sin(A), Math.sin(h)];   // OBSERVED: x north, y east, z up
+}
+
+// Once per screen refresh, move the view towards where the phone points, and set it at once
+// (lookAt with no animation: an animation restarted at every sensor reading never catches
+// up). A turn is followed at once; small shakes, small against the field of view, are smoothed.
+function motionStep(t) {
+  motionFrame = motion ? requestAnimationFrame(motionStep) : 0;
+  if (!motion || !stel || !motionWant) return;
+  const dt = motionLast ? Math.min((t - motionLast) / 1000, 0.1) : 0;
+  motionLast = t;
+  if (!motionView || !dt) motionView = motionWant.slice();
+  else {
+    const dot = motionView[0] * motionWant[0] + motionView[1] * motionWant[1] + motionView[2] * motionWant[2];
+    const gap = Math.acos(Math.max(-1, Math.min(1, dot)));
+    const near = Math.min(1, gap / (stel.core.fov / 20));    // 1: a real turn, 0: a shake
+    const k = 1 - Math.exp(-dt / (0.15 - 0.12 * near));     // 30 ms when turning, 150 ms when still
+    for (let i = 0; i < 3; i++) motionView[i] += k * (motionWant[i] - motionView[i]);
+    const n = Math.hypot(...motionView);
+    for (let i = 0; i < 3; i++) motionView[i] /= n;
+  }
+  stel.lookAt(motionView, 0);
 }
 function httpsUrl() {
   const port = status && status.web && status.web.https_port;
@@ -538,7 +577,11 @@ $('motion').onclick = async () => {
     try { if (await DeviceOrientationEvent.requestPermission() !== 'granted') motion = false; }
     catch (e) { motion = false; }
   }
-  if (motion) { follow = false; $('follow').classList.remove('on'); }
+  if (motion) {
+    follow = false; $('follow').classList.remove('on');
+    motionWant = motionView = compassOffset = null; motionLast = 0;
+    if (!motionFrame) motionFrame = requestAnimationFrame(motionStep);
+  }
   $('motion').classList.toggle('on', motion);
 };
 window.addEventListener('deviceorientationabsolute', onOrient);
