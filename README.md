@@ -491,7 +491,7 @@ true field is its apparent field × its focal length ÷ the telescope's focal le
 |---|---|
 | `fov_circles_arcmin` | More circles around the scope's cross besides the eyepieces' fields, as diameters in arcminutes, e.g. a finder's: `[300]` |
 | `crosshair_arcmin` | The cross's size; default as wide as the widest circle (30′ without any) |
-| `guide_fov` | Outline the guide camera's field, default on. On an alt-az mount it turns with field rotation until the next solve |
+| `guide_fov` | Outline the guide camera's field, default on (after the first solve on each side of the pier). On an alt-az mount it turns with the field rotation as the sky moves and the scope slews |
 | `dss_url` | Where phones with internet load sky photos when the box has no copy, default Stellarium's. Empty: only the box's copy |
 | `dir` | Where the engine and sky data are, default `<data_dir>/planetarium` |
 

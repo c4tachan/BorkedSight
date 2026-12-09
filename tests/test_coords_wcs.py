@@ -1,9 +1,36 @@
 import math
 import unittest
 
-from borkedsight.coords import (format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
-                                parse_sexagesimal, separation_deg)
+from borkedsight.coords import (alt_az, format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
+                                lst_hours, parse_sexagesimal, separation_deg, zenith_position_angle)
 from borkedsight.wcs import TanWcs, parse_header_cards
+
+
+class ZenithPositionAngleTests(unittest.TestCase):
+    JD = 2461383.5
+
+    @staticmethod
+    def step(ra_h, dec, pa_deg, d_deg):
+        """The point d_deg away in direction pa_deg (north through east)."""
+        dec0, th, d = math.radians(dec), math.radians(pa_deg), math.radians(d_deg)
+        dec1 = math.asin(math.sin(dec0) * math.cos(d) + math.cos(dec0) * math.sin(d) * math.cos(th))
+        dra = math.atan2(math.sin(th) * math.sin(d) * math.cos(dec0),
+                         math.cos(d) - math.sin(dec0) * math.sin(dec1))
+        return ra_h + math.degrees(dra) / 15, math.degrees(dec1)
+
+    def test_points_up(self):
+        # A step that way gains the most altitude, a step across it none: checked with alt_az.
+        lat, lon = 35.0, -80.0
+        lst = lst_hours(lon, self.JD)
+        for ha, dec in [(-3, 20), (2, 50), (5, -10), (-0.5, 70), (8, 80)]:
+            ra = lst - ha
+            pa = zenith_position_angle(ra, dec, lat, lon, self.JD)
+            alt0 = alt_az(ra, dec, lat, lon, self.JD)[0]
+            up = alt_az(*self.step(ra, dec, pa, 0.01), lat, lon, self.JD)[0] - alt0
+            across = alt_az(*self.step(ra, dec, pa + 90, 0.01), lat, lon, self.JD)[0] - alt0
+            self.assertAlmostEqual(up, 0.01, delta=1e-5, msg=(ha, dec))
+            self.assertAlmostEqual(across, 0, delta=1e-5, msg=(ha, dec))
+            self.assertEqual(pa < 0, ha < 0, (ha, dec))     # east of the meridian: up is to the west
 
 
 class PrecessionTests(unittest.TestCase):

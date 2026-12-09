@@ -101,11 +101,11 @@ jobs:
           sky data); see "Planetarium" in the README to install it.
           EOF
           files="BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest $NAME.img.xz $NAME.img.xz.sha256"
-          # The planetarium workflow may have made the release already: then fill it in.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          # The planetarium workflow may have made the release, before this or between the
+          # check and the create (then the create fails): either way, fill it in.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+             || ! gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
+                  --notes-file notes.md $files; then
             gh release edit "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" --notes-file notes.md
             gh release upload "$GITHUB_REF_NAME" $files --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
-              --notes-file notes.md $files
           fi

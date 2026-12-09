@@ -301,6 +301,7 @@ const radecVec = (ra, dec) => stel.s2c(ra * D2R, dec * D2R).concat([0]);
 
 function lookAtRaDec(raDeg, decDeg, duration) {
   const v = stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', radecVec(raDeg, decDeg));
+  stel.core.lock = 0;     // a search locks the view on its object, and the engine then ignores lookAt
   stel.lookAt(v, duration);
 }
 
@@ -354,6 +355,9 @@ function targetArgs(t) {
 $('goto').onclick = () => {
   const t = selected();
   if (!t) return;
+  // Without a site the engine is at its default place on Earth, so the Sun and horizon
+  // checks below would be about somewhere else.
+  if (!siteKey) { alert('No GoTo until the site is known: ' + $('site').textContent); return; }
   const sun = sunCheck(t);
   if (sun) { alert(sun); return; }
   if (info.min_altitude_deg != null && t.alt < info.min_altitude_deg) {
@@ -500,7 +504,9 @@ function drawOverlay() {
   const key = JSON.stringify(feats);
   if (key === overlayKey) return;
   overlayKey = key;
-  if (overlay.bs) overlay.remove(overlay.bs);
+  // add() made the object and the layer holds it too: remove() lets go of the layer's
+  // hold only, destroy() of ours (else every redraw leaks one).
+  if (overlay.bs) { overlay.remove(overlay.bs); overlay.bs.destroy(); }
   overlay.bs = feats.length ? overlay.add('geojson', { data: { type: 'FeatureCollection', features: feats } }) : null;
 }
 
@@ -562,7 +568,7 @@ function motionStep(t) {
   stel.lookAt(motionView, 0);
 }
 function httpsUrl() {
-  const port = status && status.web && status.web.https_port;
+  const port = status && status.web && status.web.https;    // the port it's listening on
   if (!port) return null;
   return `https://${location.hostname}${port === 443 ? '' : ':' + port}${location.pathname}`;
 }

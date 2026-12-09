@@ -231,6 +231,25 @@ class SkyPageTest(unittest.TestCase):
         # The iPhone's compass correction stays within +-180 however often it crosses south.
         self.assertIn("compassOffset = compassOffset == null ? want : wrap180(", _function(self.script, "onOrient"))
 
+    def test_goto_needs_a_site_before_its_sun_check(self):
+        # Without one the engine is at its default place on Earth: the checks would be for there.
+        goto = self.script.split("$('goto').onclick = () => {", 1)[1].split("\n};", 1)[0]
+        self.assertLess(goto.index("if (!siteKey)"), goto.index("sunCheck(t)"))
+
+    def test_https_link_uses_the_port_the_status_gives(self):
+        # /api/status says {"web": {"http": 80, "https": 443}}: what's listening.
+        self.assertIn("status.web.https;", _function(self.script, "httpsUrl"))
+        self.assertNotIn("status.web.https_port", self.script)     # the setting's name, not a status key
+
+    def test_scope_overlay_is_freed_when_replaced(self):
+        body = _function(self.script, "drawOverlay")
+        self.assertLess(body.index("overlay.remove(overlay.bs)"), body.index("overlay.bs.destroy()"))
+
+    def test_scope_view_unlocks_a_searched_object(self):
+        # The engine ignores an animated lookAt while a search's pointAndLock holds the view.
+        body = _function(self.script, "lookAtRaDec")
+        self.assertLess(body.index("stel.core.lock = 0"), body.index("stel.lookAt("))
+
     def test_scope_and_search_turn_motion_off(self):
         # Both point the view themselves; Motion, setting it every frame, would take it back.
         follow = self.script.split("$('follow').onclick = () => {", 1)[1].split("\n};", 1)[0]

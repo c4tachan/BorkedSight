@@ -339,6 +339,30 @@ class CenteringTests(unittest.TestCase):
             self.assertAlmostEqual(cy, want[1], delta=0.15)
         asyncio.run(scenario())
 
+    def test_guide_frame_turns_with_field_rotation_and_waits_for_a_new_pier_side(self):
+        async def scenario():
+            ctl = self.make_controller()
+            self.cfg["standalone"]["site"] = {"lat": 35.0, "lon": -80.0}
+            up = [10.0]                              # the zenith's position angle, as time goes on
+            with mock.patch("borkedsight.centering.zenith_position_angle", lambda *a: up[0]):
+                self.mount.point_truly_at(5.92, 7.41)
+                self.assertIsNone(ctl.calibrate((5.92, 7.41), "Betelgeuse"))
+                await self.finish(ctl)
+                solved = ctl.status()["guide_frame"]
+                up[0] = 40.0                         # later or elsewhere: up has turned 30 deg
+                turned = ctl.status()["guide_frame"]
+                self.mount.altaz = False             # an equatorial mount's camera doesn't turn
+                self.assertEqual(ctl.status()["guide_frame"], solved)
+                self.mount.altaz = True
+                self.mount.pier = "east"             # flipped: the west side's frame is upside down
+                self.assertIsNone(ctl.status()["guide_frame"])
+            # Each corner turned 30 deg about the main scope (towards east from north), same size.
+            for (e0, n0), (e1, n1) in zip(solved, turned):
+                self.assertAlmostEqual(math.hypot(e1, n1), math.hypot(e0, n0), delta=0.01)
+                d = math.degrees(math.atan2(e1, n1) - math.atan2(e0, n0))
+                self.assertAlmostEqual((d + 180) % 360 - 180, 30, delta=0.1)
+        asyncio.run(scenario())
+
     def test_calibrate_then_center(self):
         async def scenario():
             ctl = self.make_controller()

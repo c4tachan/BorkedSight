@@ -75,7 +75,8 @@ if [ "$DSS_ORDER" -ge 3 ] 2>/dev/null; then
     echo "Downloading sky photos to level $DSS_ORDER (resumes if interrupted)..."
     mkdir -p "$dss/Norder3"
     if curl -fsS --retry 3 -o "$dss/properties.tmp" "$DSS_URL/properties" \
-       && curl -fsS --retry 3 -o "$dss/Norder3/Allsky.webp" "$DSS_URL/Norder3/Allsky.webp"; then
+       && curl -fsS --retry 3 -o "$dss/Norder3/Allsky.webp.tmp" "$DSS_URL/Norder3/Allsky.webp" \
+       && mv "$dss/Norder3/Allsky.webp.tmp" "$dss/Norder3/Allsky.webp"; then
         # Every tile from level 3 (the coarsest there is) down to DSS_ORDER, 8 at a time.
         awk -v max="$DSS_ORDER" 'BEGIN { for (o = 3; o <= max; o++) { n = 12 * 4 ^ o
             for (p = 0; p < n; p++) printf "Norder%d/Dir%d/Npix%d.webp\n", o, int(p / 10000) * 10000, p } }' |
@@ -87,8 +88,14 @@ if [ "$DSS_ORDER" -ge 3 ] 2>/dev/null; then
             "$dss/properties.tmp" > "$dss/properties" && rm -f "$dss/properties.tmp"
         echo "Sky photos: $(du -sh "$dss" | cut -f1) in $dss"
     else
-        rm -rf "$dss"
-        echo "Couldn't download the sky photos (no internet?): phones with internet still load them online"
+        # Only this run's partial files: a copy from an earlier run stays as it was.
+        rm -f "$dss/properties.tmp" "$dss/Norder3/Allsky.webp.tmp"
+        if [ -s "$dss/properties" ]; then
+            echo "Couldn't download the sky photos (no internet?): kept the copy already in $dss"
+        else
+            rmdir "$dss/Norder3" "$dss" 2>/dev/null || true
+            echo "Couldn't download the sky photos (no internet?): phones with internet still load them online"
+        fi
     fi
 fi
 
