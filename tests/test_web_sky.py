@@ -196,28 +196,36 @@ class PortsTest(unittest.TestCase):
 
     def test_low_port_falls_back(self):
         real = asyncio.start_server
-        tried = []
 
-        async def start_server(handler, host, port, ssl=None):
-            tried.append(port)
-            if port == 80:
-                raise OSError(errno.EACCES, "Permission denied")
-            return await real(handler, host, port, ssl=ssl)
+        def run(err):
+            tried = []
 
-        async def go():
-            srv = WebServer(FakeController(), None, "127.0.0.1", 80, self.tmp / "p.jpg")
-            with mock.patch.object(web.asyncio, "start_server", start_server), \
-                    mock.patch.dict(web.FALLBACK_PORTS, {"http": 0}):
-                await srv.start()
-            port = srv.ports["http"]
-            head, body = await asyncio.to_thread(http_get, port, "/sky")
-            srv.close()
-            return port, head, body
-        port, head, body = asyncio.run(go())
+            async def start_server(handler, host, port, ssl=None):
+                tried.append(port)
+                if port == 80:
+                    raise OSError(err, os.strerror(err))
+                return await real(handler, host, port, ssl=ssl)
+
+            async def go():
+                srv = WebServer(FakeController(), None, "127.0.0.1", 80, self.tmp / "p.jpg")
+                with mock.patch.object(web.asyncio, "start_server", start_server), \
+                        mock.patch.dict(web.FALLBACK_PORTS, {"http": 0}):
+                    await srv.start()
+                port = srv.ports["http"]
+                head, body = await asyncio.to_thread(http_get, port, "/sky")
+                srv.close()
+                return tried, port, head, body, srv.low_ports_denied
+            return asyncio.run(go())
+
+        tried, port, head, body, denied = run(errno.EACCES)
         self.assertEqual(tried, [80, 0])
         self.assertGreater(port, 0)
         self.assertIn("200 OK", head)
         self.assertIn(b"StelWebEngine", body)
+        self.assertTrue(denied)           # the settings page: another low port won't do either
+        tried, port, head, body, denied = run(errno.EADDRINUSE)
+        self.assertEqual(tried, [80, 0])
+        self.assertFalse(denied)          # only taken: another low port may be free
 
     def test_other_errors_and_high_ports_dont_fall_back(self):
         async def start_server(handler, host, port, ssl=None):

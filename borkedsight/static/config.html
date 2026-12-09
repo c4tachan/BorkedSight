@@ -208,14 +208,15 @@ async function restart() {
   waitForRestart();
 }
 
-// Where a port setting really ends up after the restart. Ports below 1024 need the service's
-// permission: if this run already had to fall back from one, a new one will too.
+// Where a port setting really ends up after the restart. An unchanged one stays where it's
+// listening now (maybe a fallback). A changed one below 1024 falls back only if this run was
+// refused one for want of permission (a port another program has may be free next time);
+// otherwise it's the port set, and the message offers the fallback in case.
 function landingPort(scheme, port) {
   const listening = C.listening || {}, run = C.running_web || {}, fb = C.fallback_ports || {};
-  const configured = { http: run.port, https: run.https_port };
-  const fellBack = ['http', 'https'].some(s => configured[s] != null && configured[s] < 1024
-                                              && listening[s] != null && listening[s] !== configured[s]);
-  return port < 1024 && fellBack && fb[scheme] ? fb[scheme] : port;
+  const configured = { http: run.port, https: run.https_port }[scheme];
+  if (port === configured && listening[scheme]) return listening[scheme];
+  return port < 1024 && C.low_ports_denied && fb[scheme] ? fb[scheme] : port;
 }
 
 // The page is served by BorkedSight itself, so wait for it to come back.

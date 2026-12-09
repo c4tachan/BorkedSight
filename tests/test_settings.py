@@ -221,6 +221,7 @@ class WebSettingsTest(unittest.TestCase):
         # change lands from them (a low port falls back where this run fell back).
         self.assertEqual(cfg["listening"], {"http": None, "https": None})   # not started here
         self.assertEqual(cfg["fallback_ports"], {"http": 8095, "https": 8443})
+        self.assertFalse(cfg["low_ports_denied"])
         self.web.ports = {"http": 8095, "https": None}
         self.assertEqual(self.call("GET", "/api/config")[1]["listening"]["http"], 8095)
         # Every settings action's answer too: the page takes its "config" as its new view.
@@ -234,7 +235,8 @@ class WebSettingsTest(unittest.TestCase):
         self.assertIn("landingPort(scheme, port)", wait)
         self.assertIn("C.fallback_ports", wait)                    # shown as the way back
         landing = page.split("function landingPort(scheme, port) {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("C.listening", landing)
+        self.assertIn("return listening[scheme]", landing)       # unchanged: where it is now
+        self.assertIn("C.low_ports_denied", landing)              # not just any fallback (a taken port)
 
     def test_save_and_restart(self):
         status, res = self.call("POST", "/api/config", {"values": {"mount.type": "altaz"}})

@@ -45,6 +45,7 @@ class WebServer:
         self.https_port = https_port if ssl_context is not None else None
         self.ssl_context = ssl_context
         self.ports: dict[str, int | None] = {"http": None, "https": None}   # what's listening
+        self.low_ports_denied = False   # a port below 1024 was refused for want of permission
         self._servers: list = []
         self.sky_dir = Path(sky_dir).expanduser() if sky_dir else None
         self.preview_path = Path(preview_path)
@@ -73,6 +74,7 @@ class WebServer:
             why = "is in use by another program" if e.errno == errno.EADDRINUSE else \
                 "needs permission (the borkedsight service has it; started by hand, it doesn't)"
             log.warning("Port %s %s: the web page uses port %s instead", port, why, fallback)
+            self.low_ports_denied |= e.errno == errno.EACCES
             port = fallback
             server = await asyncio.start_server(self._handle, self.host, port, ssl=ctx)
         self._servers.append(server)
@@ -271,8 +273,10 @@ class WebServer:
     def _describe(self) -> dict:
         """The settings page's view (GET /api/config, and after every settings action, which
         the page takes as its new view), with the ports really listening and the fallbacks:
-        it works out where it will be after a port change from them (waitForRestart)."""
-        return self.store.describe() | {"listening": self.ports, "fallback_ports": FALLBACK_PORTS}
+        it works out where it will be after a port change from them (waitForRestart): a low port
+        it wasn't allowed this time (not one another program had) won't be allowed after either."""
+        return self.store.describe() | {"listening": self.ports, "fallback_ports": FALLBACK_PORTS,
+                                        "low_ports_denied": self.low_ports_denied}
 
     def _restart(self) -> str | None:
         """Restart soon (after this reply is sent); the reason not to, if there is one."""
