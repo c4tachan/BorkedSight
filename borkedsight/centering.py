@@ -307,6 +307,12 @@ class Controller:
     def center(self) -> str | None:
         if not self.target:
             return "no target set"
+        # The target may have been chosen long ago and be below the horizon limit by now,
+        # and centering makes correction slews to it.
+        err = self.check_reachable(*self.target)
+        if err:
+            self.event(f"Centering refused: {err}", logging.WARNING)
+            return err
         self._start(self._center_loop(self.target))
         return None
 

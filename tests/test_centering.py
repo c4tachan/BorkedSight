@@ -222,6 +222,19 @@ class CenteringTests(unittest.TestCase):
             self.assertIn("not connected", await ctl.unpark())
         asyncio.run(scenario())
 
+    def test_center_refuses_a_target_below_the_horizon_limit(self):
+        async def scenario():
+            ctl = self.make_controller()
+            self.cfg["mount"]["min_altitude_deg"] = 10
+            self.mount.observer = (50.0, 0.0)
+            ctl.target = (3.0, -80.0)        # chosen earlier; never rises at latitude 50
+            gotos = self.mount.gotos
+            self.assertIn("below horizon limit", ctl.center())
+            self.assertIsNone(ctl._task)
+            self.assertEqual(self.mount.gotos, gotos)
+            self.assertIn("Centering refused", ctl.events[-1]["msg"])
+        asyncio.run(scenario())
+
     def test_joystick(self):
         async def scenario():
             ctl = self.make_controller()

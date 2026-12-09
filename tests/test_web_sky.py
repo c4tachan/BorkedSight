@@ -136,6 +136,17 @@ class SkyServerTest(unittest.TestCase):
         self.assertIn("not connected", self.call("POST", "/api/sync", {"ra": "1", "dec": "1"})[2]["error"])
         self.assertEqual(len(self.ctl.synced), 1)
 
+    def test_sync_rejects_impossible_coordinates_before_touching_the_offset(self):
+        for ra, dec in [("NaN", "20"), ("5", "inf"), ("24", "0"), ("-1", "0"), ("5", "91"),
+                        ("5", "-90.5")]:
+            status, _, res = self.call("POST", "/api/sync", {"ra": ra, "dec": dec, "epoch": "jnow"})
+            self.assertEqual(status, 400, (ra, dec))
+            self.assertIn("bad request", res["error"])
+        self.assertEqual(self.ctl.synced, [])
+        self.assertEqual(self.ctl.app_synced, [])
+        self.assertEqual(self.call("POST", "/api/sync", {"ra": "359", "ra_unit": "deg", "dec": "-90",
+                                                         "epoch": "jnow"})[0], 200)
+
     def test_eyepiece_fields(self):
         cfg = load_config(None)
         cfg["main_scope"]["eyepieces"] = [{"name": "25 mm Plossl", "focal_length_mm": 25, "afov_deg": 52},

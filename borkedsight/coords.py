@@ -139,6 +139,8 @@ def parse_sexagesimal(text: str) -> float:
     value = 0.0
     for i, p in enumerate(parts):
         value += float(p) / (60.0 ** i)
+    if not math.isfinite(value):
+        raise ValueError(f"bad angle {text!r}")
     return sign * value
 
 

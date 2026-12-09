@@ -54,6 +54,9 @@ class SexagesimalTests(unittest.TestCase):
         self.assertAlmostEqual(parse_sexagesimal("+45*30"), 45.5)
         self.assertAlmostEqual(parse_sexagesimal("-00:30:00"), -0.5)
         self.assertAlmostEqual(parse_sexagesimal("12.25"), 12.25)
+        for bad in ["nan", "NaN", "inf", "-inf", "12:nan", "1e999"]:
+            with self.assertRaises(ValueError, msg=bad):
+                parse_sexagesimal(bad)
 
     def test_format(self):
         self.assertEqual(format_ra(5 + 35 / 60 + 17 / 3600), "05:35:17")

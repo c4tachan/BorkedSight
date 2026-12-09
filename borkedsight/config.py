@@ -231,7 +231,7 @@ FIELDS: list[dict] = [
            "after each solve.", choices=["offset", "sync"]),
     _field("mount.slew_timeout_s", "float", "Slew timeout (s)"),
     _field("mount.settle_s", "float", "Settle time after a slew (s)"),
-    _field("mount.min_altitude_deg", "float", "Horizon limit (°)", "Gotos below this are refused"),
+    _field("mount.min_altitude_deg", "float", "Horizon limit (°)", "Gotos and centering below this are refused"),
     _field("mount.sync_when_lost", "bool", "Sync when lost",
            '"Solve here" syncs a mount that reports no position (a rough one-point alignment)'),
     _field("mount.align_method", "str", "Handset alignment method",

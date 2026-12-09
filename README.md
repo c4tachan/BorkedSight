@@ -58,8 +58,8 @@ handset picks its own stars and slews to them. Before you start it:
 * **It doesn't avoid the Sun.** Never use it in daylight unless every optic, including the
   finder and guide scope, has a proper solar filter. A daytime slew can cross the Sun,
   which can blind you and damage the cameras.
-* The only pointing limit is `mount.min_altitude_deg` (5° above the horizon by default),
-  and it's only as good as the site location the mount has.
+* The only pointing limit is `mount.min_altitude_deg` (5° above the horizon by default).
+  Gotos and Center both check it, and it's only as good as the site location the mount has.
 
 You use it at your own risk (see [LICENSE](LICENSE)).
 
@@ -596,7 +596,7 @@ Gain and similar settings use the driver's property names. List them with
 | "several cameras found" | Set `camera.device` to part of the guide camera's INDI name |
 | Solves slow or fail | Set `optics.focal_length_mm`; try a longer `camera.exposure_s`; check the ASTAP database |
 | Centering stops at about the same error each time | Raise `tolerance_arcsec` slightly, or check backlash / balance |
-| Goto refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
+| Goto or Center refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
 | Goto refused "Mount not connected" | Check the mount is powered and plugged in; the log's "Standalone: mount not ready" line says why connecting failed. With `standalone.connect_mount` off, connect it in Ekos |
 | Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
 | Settings page: "can't be written by the user BorkedSight runs as" | `sudo chown <service user> config.json` (`_borkedsight` on the Pi image) |

@@ -319,6 +319,10 @@ def _coords(args: dict) -> tuple[float, float]:
     dec = parse_sexagesimal(str(args["dec"]))
     if str(args.get("ra_unit", "hours")).startswith("deg"):
         ra /= 15.0
+    if not 0.0 <= ra < 24.0:
+        raise ValueError(f"RA {args['ra']!r} is outside 0-24 h")
+    if not -90.0 <= dec <= 90.0:
+        raise ValueError(f"Dec {args['dec']!r} is outside -90..+90 deg")
     if str(args.get("epoch", "j2000")).lower() == "j2000":
         return j2000_to_jnow(ra, dec)
     return ra, dec
