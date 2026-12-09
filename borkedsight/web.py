@@ -129,9 +129,7 @@ class WebServer:
         if method == "GET" and path == "/api/config":
             if self.store is None:
                 return 404, "text/plain", b"no settings store"
-            # The ports really listening, and the fallbacks: the settings page works out where
-            # it will be after a port change from them (see waitForRestart in config.html).
-            return _json(self.store.describe() | {"listening": self.ports, "fallback_ports": FALLBACK_PORTS})
+            return _json(self._describe())
         if method == "GET" and path == "/api/status":
             st = self.ctl.status()
             st["indi"] = {"connected": self.indi.connected, "devices": self.indi.devices(),
@@ -266,9 +264,15 @@ class WebServer:
         if res.get("restart"):
             saved = "" if action == "restart" else "Saved, but not restarted: "
             return _json({"ok": False, "error": saved + res["restart"],
-                          "config": self.store.describe()}, 400)
-        res["config"] = self.store.describe()
+                          "config": self._describe()}, 400)
+        res["config"] = self._describe()
         return _json(res)
+
+    def _describe(self) -> dict:
+        """The settings page's view (GET /api/config, and after every settings action, which
+        the page takes as its new view), with the ports really listening and the fallbacks:
+        it works out where it will be after a port change from them (waitForRestart)."""
+        return self.store.describe() | {"listening": self.ports, "fallback_ports": FALLBACK_PORTS}
 
     def _restart(self) -> str | None:
         """Restart soon (after this reply is sent); the reason not to, if there is one."""

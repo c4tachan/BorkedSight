@@ -231,7 +231,8 @@ async function waitForRestart() {
     const scheme = want == null ? 'http' : (https ? 'https' : 'http');
     const port = want == null ? C.values['web.port'] : want;
     const url = p => `${scheme}://${location.hostname}${p === (scheme === 'https' ? 443 : 80) ? '' : ':' + p}`;
-    const to = url(landingPort(scheme, port)), fallback = url((C.fallback_ports || {})[scheme]);
+    const fbPort = (C.fallback_ports || {})[scheme];
+    const to = url(landingPort(scheme, port)), fallback = fbPort ? url(fbPort) : to;
     message(`Restarting… the page moves to ${to}/` + (fallback !== to ? ` (if it doesn't open: ${fallback}/)` : ''));
     setTimeout(() => { location.href = to + location.pathname; }, 4000);
     return;

@@ -223,6 +223,10 @@ class WebSettingsTest(unittest.TestCase):
         self.assertEqual(cfg["fallback_ports"], {"http": 8095, "https": 8443})
         self.web.ports = {"http": 8095, "https": None}
         self.assertEqual(self.call("GET", "/api/config")[1]["listening"]["http"], 8095)
+        # Every settings action's answer too: the page takes its "config" as its new view.
+        _, res = self.call("POST", "/api/config", {"values": {"mount.type": "altaz"}})
+        self.assertEqual(res["config"]["listening"]["http"], 8095)
+        self.assertEqual(res["config"]["fallback_ports"]["https"], 8443)
 
     def test_page_works_out_where_a_port_change_lands(self):
         page = (Path(__file__).parent.parent / "borkedsight" / "static" / "config.html").read_text(encoding="utf-8")
