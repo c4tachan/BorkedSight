@@ -303,6 +303,15 @@ function setSite() {
   if (site[2]) stel.observer.elevation = site[2];
 }
 
+// Altitude (degrees) of a JNow RA (hours) / Dec (degrees) for the chart's observer and time.
+// It's the chart's site, not the mount's, so it also works when the driver has no site.
+function altitudeOf(raH, decDeg) {
+  const jd = stel.observer.utc + 2400000.5;
+  const lst = 280.46061837 + 360.98564736629 * (jd - 2451545) + stel.observer.longitude * R2D;
+  const ha = (lst - raH * 15) * D2R, lat = stel.observer.latitude, dec = decDeg * D2R;
+  return Math.asin(Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha)) * R2D;
+}
+
 // RA/Dec (degrees, ICRF/J2000) <-> the engine's unit vectors.
 const radecVec = (ra, dec) => stel.s2c(ra * D2R, dec * D2R).concat([0]);
 
@@ -405,6 +414,10 @@ $('center').onclick = () => {
   if (sun) { alert(sun); return; }
   const t = status && status.target;
   if (!t) { alert('Nothing to center on: GoTo a target first.'); return; }
+  const alt = altitudeOf(t.ra, t.dec);
+  if (info.min_altitude_deg != null && alt < info.min_altitude_deg) {
+    alert(`${t.label || 'The target'} is at altitude ${alt.toFixed(1)}°, below the horizon limit.`); return;
+  }
   if (confirm(`Center ${t.label || 'the target'} (${t.ra_str} ${t.dec_str})? The mount makes ` +
               'correction slews: make sure the scope can swing freely.')) api('center');
 };

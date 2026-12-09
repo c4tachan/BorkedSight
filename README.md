@@ -430,8 +430,9 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
   **Search** finds objects by name (Vega, Jupiter, M31, NGC 7000), offline.
 * For the selected object: **GoTo** (slew and center), **Sync** (it's centered in the main
   scope: the same as Sync in a star-chart app, so it also calibrates unless
-  `lx200.sync_calibrates` is off) and **Calibrate**. Each asks first. GoTo refuses when the Sun
-  is less than 6° below the horizon or the object is below `mount.min_altitude_deg`.
+  `lx200.sync_calibrates` is off) and **Calibrate**. Each asks first. GoTo and Center refuse when the
+  Sun is less than 6° below the horizon or the target is below `mount.min_altitude_deg` (worked
+  out for the chart's location, so it works even when the mount's driver has no site).
 * A red cross shows where the main scope points, with a circle for each eyepiece's true
   field (from the `main_scope` settings below), and a blue box (dark orange at night) shows
   the guide camera's field (after the first solve).

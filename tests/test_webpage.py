@@ -243,6 +243,10 @@ class SkyPageTest(unittest.TestCase):
         self.assertLess(center.index("sunCheck()"), center.index("confirm("))
         self.assertLess(center.index("confirm("), center.index("api('center')"))
         self.assertIn("status.target", center)
+        # The horizon limit, with the chart's site: the mount's driver may not have one.
+        self.assertIn("altitudeOf(t.ra, t.dec)", center)
+        self.assertLess(center.index("info.min_altitude_deg"), center.index("confirm("))
+        self.assertIn("stel.observer.latitude", _function(self.script, "altitudeOf"))
 
     def test_a_remembered_location_expires(self):
         # One from another place would move the chart and the GoTo checks there.
