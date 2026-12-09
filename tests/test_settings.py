@@ -217,6 +217,20 @@ class WebSettingsTest(unittest.TestCase):
         status, cfg = self.call("GET", "/api/config")
         self.assertEqual(status, 200)
         self.assertEqual(cfg["path"], str(self.path))
+        # What's really listening, beside the settings: the page works out where a port
+        # change lands from them (a low port falls back where this run fell back).
+        self.assertEqual(cfg["listening"], {"http": None, "https": None})   # not started here
+        self.assertEqual(cfg["fallback_ports"], {"http": 8095, "https": 8443})
+        self.web.ports = {"http": 8095, "https": None}
+        self.assertEqual(self.call("GET", "/api/config")[1]["listening"]["http"], 8095)
+
+    def test_page_works_out_where_a_port_change_lands(self):
+        page = (Path(__file__).parent.parent / "borkedsight" / "static" / "config.html").read_text(encoding="utf-8")
+        wait = page.split("async function waitForRestart() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("landingPort(scheme, port)", wait)
+        self.assertIn("C.fallback_ports", wait)                    # shown as the way back
+        landing = page.split("function landingPort(scheme, port) {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("C.listening", landing)
 
     def test_save_and_restart(self):
         status, res = self.call("POST", "/api/config", {"values": {"mount.type": "altaz"}})

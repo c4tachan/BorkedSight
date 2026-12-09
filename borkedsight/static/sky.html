@@ -266,13 +266,20 @@ function preloadCatalogue() {
 // Where the sky is seen from: this phone's location if the browser gives it (it only does
 // on https pages, after asking), else the mount's site (or standalone.site). Only the chart
 // uses it; nothing is sent to the mount.
+// The last fix is remembered for an hour, so a reload has it at once; an older one may be
+// from somewhere else (and the GoTo checks go by it), so then it waits for a new fix and
+// uses the mount's site meanwhile.
+const SITE_KEEP_MS = 3600000;
 let deviceSite = null, siteKey = '';
-try { deviceSite = JSON.parse(localStorage.getItem('bs.site') || 'null'); } catch (e) {}
+try {
+  const kept = JSON.parse(localStorage.getItem('bs.site') || 'null');
+  if (kept && kept.site && Date.now() - kept.t < SITE_KEEP_MS) deviceSite = kept.site;
+} catch (e) {}
 function watchLocation() {
   if (!window.isSecureContext || !navigator.geolocation) return;
   const got = p => {
     deviceSite = [p.coords.latitude, p.coords.longitude, p.coords.altitude || 0];
-    try { localStorage.setItem('bs.site', JSON.stringify(deviceSite)); } catch (e) {}
+    try { localStorage.setItem('bs.site', JSON.stringify({ site: deviceSite, t: Date.now() })); } catch (e) {}
     if (stel && status) setSite();
   };
   // Low accuracy is plenty for a sky chart, and quick; check again now and then.
@@ -390,7 +397,17 @@ const openLog = () => { location.href = '/#log'; };
 $('state').onclick = openLog;
 $('state').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLog(); } };
 $('clear').onclick = () => { if (stel) stel.core.selection = 0; };
-$('center').onclick = () => api('center');
+// Centering makes correction slews, so it gets GoTo's checks and a question too (the target
+// may be left from another night).
+$('center').onclick = () => {
+  if (!siteKey) { alert('No centering until the site is known: ' + $('site').textContent); return; }
+  const sun = sunCheck();
+  if (sun) { alert(sun); return; }
+  const t = status && status.target;
+  if (!t) { alert('Nothing to center on: GoTo a target first.'); return; }
+  if (confirm(`Center ${t.label || 'the target'} (${t.ra_str} ${t.dec_str})? The mount makes ` +
+              'correction slews: make sure the scope can swing freely.')) api('center');
+};
 $('solve').onclick = () => api('solve');
 $('follow').onclick = () => {
   follow = !follow;
@@ -539,8 +556,12 @@ function onOrient(e) {
   if (e.webkitCompassHeading != null) {
     // iPhone: alpha comes from the gyro, quick but with no fixed north; the compass heading
     // is true to north but slow. Move with the gyro, and let the compass slowly set north.
-    const want = wrap180(e.webkitCompassHeading - az);
-    compassOffset = compassOffset == null ? want : wrap180(compassOffset + 0.02 * wrap180(want - compassOffset));
+    // A negative heading means no compass reading (Apple): keep the north we have.
+    if (e.webkitCompassHeading >= 0) {
+      const want = wrap180(e.webkitCompassHeading - az);
+      compassOffset = compassOffset == null ? want : wrap180(compassOffset + 0.02 * wrap180(want - compassOffset));
+    }
+    if (compassOffset == null) return;
     az += compassOffset;
   } else if (!e.absolute) return;
   const A = az * D2R, h = alt * D2R;

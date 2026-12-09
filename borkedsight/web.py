@@ -129,7 +129,9 @@ class WebServer:
         if method == "GET" and path == "/api/config":
             if self.store is None:
                 return 404, "text/plain", b"no settings store"
-            return _json(self.store.describe())
+            # The ports really listening, and the fallbacks: the settings page works out where
+            # it will be after a port change from them (see waitForRestart in config.html).
+            return _json(self.store.describe() | {"listening": self.ports, "fallback_ports": FALLBACK_PORTS})
         if method == "GET" and path == "/api/status":
             st = self.ctl.status()
             st["indi"] = {"connected": self.indi.connected, "devices": self.indi.devices(),

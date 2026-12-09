@@ -356,6 +356,9 @@ class CenteringTests(unittest.TestCase):
                 self.mount.altaz = True
                 self.mount.pier = "east"             # flipped: the west side's frame is upside down
                 self.assertIsNone(ctl.status()["guide_frame"])
+                self.mount.pier = "west"
+                ctl.clear_calibration()              # drawn around the old boresight: gone too
+                self.assertIsNone(ctl.status()["guide_frame"])
             # Each corner turned 30 deg about the main scope (towards east from north), same size.
             for (e0, n0), (e1, n1) in zip(solved, turned):
                 self.assertAlmostEqual(math.hypot(e1, n1), math.hypot(e0, n0), delta=0.01)

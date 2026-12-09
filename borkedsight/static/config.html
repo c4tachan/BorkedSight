@@ -208,6 +208,16 @@ async function restart() {
   waitForRestart();
 }
 
+// Where a port setting really ends up after the restart. Ports below 1024 need the service's
+// permission: if this run already had to fall back from one, a new one will too.
+function landingPort(scheme, port) {
+  const listening = C.listening || {}, run = C.running_web || {}, fb = C.fallback_ports || {};
+  const configured = { http: run.port, https: run.https_port };
+  const fellBack = ['http', 'https'].some(s => configured[s] != null && configured[s] < 1024
+                                              && listening[s] != null && listening[s] !== configured[s]);
+  return port < 1024 && fellBack && fb[scheme] ? fb[scheme] : port;
+}
+
 // The page is served by BorkedSight itself, so wait for it to come back.
 async function waitForRestart() {
   message('Restarting…');
@@ -218,9 +228,11 @@ async function waitForRestart() {
   const key = https ? 'https_port' : 'port';
   const want = C.values['web.' + key], was = (C.running_web || {})[key];
   if (want !== was) {
-    const to = want == null ? `http://${location.hostname}${C.values['web.port'] === 80 ? '' : ':' + C.values['web.port']}`
-      : `${location.protocol}//${location.hostname}${want === (https ? 443 : 80) ? '' : ':' + want}`;
-    message(`Restarting… the page moves to ${to}/`);
+    const scheme = want == null ? 'http' : (https ? 'https' : 'http');
+    const port = want == null ? C.values['web.port'] : want;
+    const url = p => `${scheme}://${location.hostname}${p === (scheme === 'https' ? 443 : 80) ? '' : ':' + p}`;
+    const to = url(landingPort(scheme, port)), fallback = url((C.fallback_ports || {})[scheme]);
+    message(`Restarting… the page moves to ${to}/` + (fallback !== to ? ` (if it doesn't open: ${fallback}/)` : ''));
     setTimeout(() => { location.href = to + location.pathname; }, 4000);
     return;
   }

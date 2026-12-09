@@ -236,6 +236,25 @@ class SkyPageTest(unittest.TestCase):
         goto = self.script.split("$('goto').onclick = () => {", 1)[1].split("\n};", 1)[0]
         self.assertLess(goto.index("if (!siteKey)"), goto.index("sunCheck(t)"))
 
+    def test_center_has_gotos_checks_and_asks(self):
+        # It makes correction slews, maybe for a target left from another night.
+        center = self.script.split("$('center').onclick = () => {", 1)[1].split("\n};", 1)[0]
+        self.assertLess(center.index("if (!siteKey)"), center.index("sunCheck()"))
+        self.assertLess(center.index("sunCheck()"), center.index("confirm("))
+        self.assertLess(center.index("confirm("), center.index("api('center')"))
+        self.assertIn("status.target", center)
+
+    def test_a_remembered_location_expires(self):
+        # One from another place would move the chart and the GoTo checks there.
+        self.assertIn("Date.now() - kept.t < SITE_KEEP_MS", self.script)
+        self.assertIn("{ site: deviceSite, t: Date.now() }", self.script)
+
+    def test_an_invalid_iphone_compass_heading_is_ignored(self):
+        body = _function(self.script, "onOrient")
+        guard = body.index("if (e.webkitCompassHeading >= 0)")
+        self.assertLess(guard, body.index("compassOffset = compassOffset == null"))
+        self.assertIn("if (compassOffset == null) return;", body)
+
     def test_https_link_uses_the_port_the_status_gives(self):
         # /api/status says {"web": {"http": 80, "https": 443}}: what's listening.
         self.assertIn("status.web.https;", _function(self.script, "httpsUrl"))

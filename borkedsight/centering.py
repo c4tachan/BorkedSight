@@ -486,6 +486,7 @@ class Controller:
 
     def clear_calibration(self) -> None:
         self.boresights.clear()
+        self.guide_frames.clear()       # drawn around the old boresight: none until the next solve
         self._calib_path.unlink(missing_ok=True)
         self.event("Boresight calibrations cleared, both pier sides (using image center)")
 
