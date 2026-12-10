@@ -10,6 +10,8 @@ EnvironmentFile=/etc/default/borkedsight-indi
 ExecStart=/usr/bin/indiserver -v $DRIVERS
 Restart=on-failure
 RestartSec=5
+# Some drivers (indi_pylibcamera) ignore SIGTERM: kill them after 10 s instead of 90 s
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
