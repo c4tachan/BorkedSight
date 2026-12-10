@@ -59,17 +59,25 @@ def lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines()]
 
 
-@unittest.skipUnless(os.name == "posix" and shutil.which("sh") and shutil.which("sed"),
-                     "needs a POSIX shell and GNU sed (Linux or WSL)")
+def gnu_tools() -> bool:
+    """The script runs on Raspberry Pi OS: sh plus GNU sed (sed -i), as on Linux or WSL."""
+    if os.name != "posix" or not shutil.which("sh") or not shutil.which("sed"):
+        return False
+    try:
+        return subprocess.run(["sed", "--version"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+@unittest.skipUnless(gnu_tools(), "needs a POSIX shell and GNU sed (Linux or WSL)")
 class BootConfigTest(unittest.TestCase):
     def setUp(self):
         self.boot = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.boot)
 
     def run_script(self, config: str, cmdline: str = STOCK_CMDLINE) -> tuple[str, str, str]:
-        if config is not None:
-            (self.boot / "config.txt").write_text(config)
-            (self.boot / "cmdline.txt").write_text(cmdline)
+        (self.boot / "config.txt").write_text(config)
+        (self.boot / "cmdline.txt").write_text(cmdline)
         return self.rerun()
 
     def rerun(self) -> tuple[str, str, str]:
@@ -122,8 +130,38 @@ class BootConfigTest(unittest.TestCase):
         self.assertFalse((self.boot / "cmdline.txt.orig").exists())
 
     def test_camera_detection_added_when_missing(self):
-        _, config, _ = self.run_script(STOCK_CONFIG.replace("camera_auto_detect=1\n", ""))
+        out, config, _ = self.run_script(STOCK_CONFIG.replace("camera_auto_detect=1\n", ""))
         self.assertIn("camera_auto_detect=1", lines(config))
+        self.assertIn("camera detection turned on", out)
+        self.assertEqual(self.rerun()[0], "")
+
+    def test_a_later_camera_detection_off_is_turned_on(self):
+        # config.txt's last setting wins, so a stray =0 below the stock =1 turns it off
+        _, config, _ = self.run_script(STOCK_CONFIG + "camera_auto_detect=0\n")
+        cfg = lines(config)
+        self.assertNotIn("camera_auto_detect=0", cfg)
+        self.assertIn("camera_auto_detect=1", cfg)
+
+    def test_hand_set_camera_overlay_left_alone(self):
+        # Arducam and other non-Raspberry Pi cameras need detection off and their own overlay
+        for overlay in ("dtoverlay=imx519", "dtoverlay=ov9281,cam0", "dtoverlay=arducam-pivariety"):
+            with self.subTest(overlay=overlay):
+                config = STOCK_CONFIG.replace("camera_auto_detect=1", f"camera_auto_detect=0\n{overlay}")
+                out, result, _ = self.run_script(config)
+                cfg = lines(result)
+                self.assertIn("camera_auto_detect=0", cfg)
+                self.assertNotIn("camera_auto_detect=1", cfg)
+                self.assertIn(overlay, cfg)
+                self.assertNotIn("camera detection", out)
+                for f in self.boot.iterdir():
+                    f.unlink()
+
+    def test_config_without_a_final_newline(self):
+        out, config, _ = self.run_script(STOCK_CONFIG.rstrip("\n"))
+        cfg = lines(config)
+        self.assertIn("[all]", cfg)            # not glued to what was appended
+        self.assertIn("# BorkedSight: headless, GPS on GPIO 14/15 (PL011 UART)", cfg)
+        self.assertIn("enable_uart=1", cfg)
 
 
 if __name__ == "__main__":

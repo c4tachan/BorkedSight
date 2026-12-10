@@ -245,12 +245,15 @@ sudo reboot
   Saving off: the handset adds an hour to the UTC offset it's given.
 * **ASTAP:** use the current build (`install-thirdparty.sh`). Debian's `astap-cli` 2024.05
   failed to solve SV905C colour frames that current versions solve. On a Zero 2 W a solve
-  takes about 0.35-0.7 s with D05, and everything together peaks around 230 of 460 MB RAM.
+  takes about 0.35-0.7 s with D05, and everything together peaks around 230 MB, of the
+  about 415 MB Linux gets (the GPU keeps 64 MB; boxes set up before December 2026 gave it
+  only 16, which left no room for the camera's image processor).
 * **Boot settings** (`/boot/firmware/config.txt`, changed by `deploy/pi/boot-config.sh`,
   which `setup-pi.sh` runs): no desktop graphics or audio, the GPIO serial port for the GPS
   instead of a serial console or Bluetooth, I2C and SPI on for status screens, and
-  Raspberry Pi camera detection on. The originals are kept as `config.txt.orig` and
-  `cmdline.txt.orig`. Reboot after a change.
+  Raspberry Pi camera detection on (unless a camera overlay such as Arducam's is set by
+  hand). The originals are kept as `config.txt.orig` and `cmdline.txt.orig`. Reboot after a
+  change.
 
 The `standalone` settings (`connect_mount` and `unpark` are on by default, the rest off
 unless set in `config.json`):
@@ -607,8 +610,8 @@ Gain and similar settings use the driver's property names. List them with
 | After centering, the app's reticle is consistently ~0.3° off the target, mostly in RA | The app is sending J2000: set `lx200.epoch` to `"j2000"` (then calibrate again) |
 | Centered on one side of the meridian, but tens of arcminutes off after a flip | Same cause: the app's epoch doesn't match `lx200.epoch`. Compare a synced star's coordinates in the log ("Manual sync to ...") with its catalogue J2000 position |
 | "several cameras found" | Set `camera.device` to part of the guide camera's INDI name |
-| Raspberry Pi camera: `rpicam-hello --list-cameras` says "No cameras available" | Power off and check the ribbon cable: contacts facing the board at both ends, latches closed. Then check `camera_auto_detect=1` in `/boot/firmware/config.txt` (`setup-pi.sh` sets it) and reboot |
-| Raspberry Pi camera found, but pictures fail ("rpicam-apps currently only supports the Raspberry Pi platforms") | The Pi runs the cut-down GPU firmware, which has no camera image processor. `setup-pi.sh` before December 2026 set `gpu_mem=16`: run it again (it removes that line) and reboot |
+| Raspberry Pi camera: `rpicam-hello --list-cameras` says "No cameras available" | Power off and check the ribbon cable: contacts facing the board at both ends, latches closed. Then check `camera_auto_detect=1` in `/boot/firmware/config.txt` (`setup-pi.sh` sets it; other makers' cameras need their own `dtoverlay=` line instead) and reboot |
+| Raspberry Pi camera found, but pictures fail ("rpicam-apps currently only supports the Raspberry Pi platforms") | The Pi runs the cut-down GPU firmware, which has no camera image processor. Boxes set up before December 2026, including the v0.1.0-alpha.1 image, have `gpu_mem=16` in `/boot/firmware/config.txt`: put a `#` in front of it and reboot. (A current `setup-pi.sh` does this) |
 | Solves slow or fail | Set `optics.focal_length_mm`; try a longer `camera.exposure_s`; check the ASTAP database |
 | Centering stops at about the same error each time | Raise `tolerance_arcsec` slightly, or check backlash / balance |
 | Goto or Center refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
