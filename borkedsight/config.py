@@ -7,8 +7,25 @@ import json
 import os
 from pathlib import Path
 
+# The guide cameras BorkedSight can start the INDI driver of (drivers.py), for the Settings
+# page's Camera choice: driver -> what the page shows.
+CAMERA_DRIVERS: dict[str, str] = {
+    "indi_svbony_ccd": "SVBONY",
+    "indi_asi_ccd": "ZWO ASI",
+    "indi_qhy_ccd": "QHY",
+    "indi_playerone_ccd": "Player One",
+    "indi_libcamera_ccd": "Raspberry Pi camera",
+    "indi_pylibcamera": "Raspberry Pi camera (indi_pylibcamera)",
+    "indi_simulator_ccd": "Simulator (no camera)",
+}
+
 DEFAULTS: dict = {
-    "indi": {"host": "localhost", "port": 7624},
+    "indi": {
+        "host": "localhost", "port": 7624,
+        # indiserver's control FIFO (indiserver -f, made by indiserver.service), through which
+        # BorkedSight starts the camera's driver. Missing: the drivers are someone else's job.
+        "driver_fifo": "/run/borkedsight-indi/fifo",
+    },
     "mount": {
         # "indi": any INDI telescope driver (EQMod...). "lx200-serial": talk to a Meade
         # Autostar/LX200 handset directly on serial_port (take its driver out of indiserver).
@@ -50,7 +67,12 @@ DEFAULTS: dict = {
         "eyepieces": [],            # e.g. [{"name": "25 mm Plossl", "focal_length_mm": 25, "afov_deg": 52}]
     },
     "camera": {
-        "device": "SV905",          # substring of the INDI device name
+        # The camera's INDI driver (one of CAMERA_DRIVERS), which BorkedSight starts on its
+        # own INDI server; the camera is that driver's. None: the INDI server's driver list
+        # (or Ekos) starts it, and the camera is found by device name alone.
+        "driver": None,
+        "device": None,             # part of the INDI device name; None: the only camera
+                                    # (of the driver, if one is set)
         "exposure_s": 2.0,
         "binning": 1,
         "timeout_margin_s": 20,
@@ -166,10 +188,12 @@ def load_config(path: str | None) -> dict:
 # locked: shown but not editable on the web page, because it names a program to run or a
 # directory to write to. Anyone on the network can open the page, so only the file sets them.
 
-def _field(path, kind, label, hint="", *, choices=None, null=False, locked=False) -> dict:
+def _field(path, kind, label, hint="", *, choices=None, labels=None, null=False, locked=False) -> dict:
     f = {"path": path, "kind": kind, "label": label, "hint": hint, "null": null, "locked": locked}
     if choices is not None:
         f["choices"] = choices
+    if labels is not None:          # what the page shows for each choice
+        f["labels"] = labels
     return f
 
 
@@ -203,7 +227,14 @@ FIELDS: list[dict] = [
            'Each with its focal length and apparent field: [{"name": "25 mm", "focal_length_mm": 25, '
            '"afov_deg": 52}, {"name": "10 mm", "focal_length_mm": 10, "afov_deg": 68}]'),
 
-    _field("camera.device", "str", "Camera device", "Part of the guide camera's INDI device name"),
+    _field("camera.driver", "choice", "Camera",
+           "BorkedSight starts this camera's INDI driver on the box's own INDI server, and stops "
+           "the other cameras' drivers. \"Started by the INDI server\": its driver list "
+           "(/etc/default/borkedsight-indi) or Ekos starts it.",
+           choices=[None, *CAMERA_DRIVERS], labels=["Started by the INDI server", *CAMERA_DRIVERS.values()]),
+    _field("camera.device", "str", "Camera device",
+           "Part of the camera's INDI device name, to pick one of several. Empty: the only camera "
+           "(of the kind chosen above)", null=True),
     _field("camera.exposure_s", "float", "Exposure (s)"),
     _field("camera.binning", "int", "Binning"),
     _field("camera.timeout_margin_s", "float", "Exposure timeout margin (s)",
@@ -296,6 +327,9 @@ FIELDS: list[dict] = [
 
     _field("indi.host", "str", "Host"),
     _field("indi.port", "int", "Port"),
+    _field("indi.driver_fifo", "str", "Driver control FIFO",
+           "indiserver's -f FIFO, through which BorkedSight starts the camera's driver",
+           null=True, locked=True),
 
     _field("display.type", "choice", "Screen",
            '"pioled": Adafruit PiOLED; "ssd1306", "sh1106", "ssd1305": other 128-pixel-wide '

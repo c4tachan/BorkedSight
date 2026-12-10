@@ -6,8 +6,12 @@ After=network.target gpsd.socket
 Type=simple
 User=borkedsight
 EnvironmentFile=/etc/default/borkedsight-indi
+# The control FIFO (indiserver -f) through which BorkedSight starts the camera's driver
+# chosen on its Settings page. /run/borkedsight-indi belongs to the service's user.
+RuntimeDirectory=borkedsight-indi
+ExecStartPre=/bin/sh -c 'test -p /run/borkedsight-indi/fifo || mkfifo -m 600 /run/borkedsight-indi/fifo'
 # $DRIVERS is split into one argument per driver
-ExecStart=/usr/bin/indiserver -v $DRIVERS
+ExecStart=/usr/bin/indiserver -v -f /run/borkedsight-indi/fifo $DRIVERS
 Restart=on-failure
 RestartSec=5
 # Some drivers (indi_pylibcamera) ignore SIGTERM: kill them after 10 s instead of 90 s

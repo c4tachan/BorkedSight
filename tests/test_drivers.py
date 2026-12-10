@@ -1,0 +1,268 @@
+"""The camera chosen on the Settings page: finding it by its driver, and starting that
+driver through indiserver's control FIFO (drivers.py)."""
+
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from borkedsight import drivers
+from borkedsight.config import CAMERA_DRIVERS, DEFAULTS
+from borkedsight.devices import Camera, DeviceError, driver_of
+from borkedsight.drivers import DriverManager
+from borkedsight.indi import IndiClient, Property
+from borkedsight.web import WebServer
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def add_device(client, device, exe, interface=2):
+    """A device as INDI defines it: its DRIVER_INFO (2: a camera)."""
+    client.properties[(device, "DRIVER_INFO")] = Property(
+        device, "DRIVER_INFO", "text",
+        elements={"DRIVER_NAME": device, "DRIVER_EXEC": exe, "DRIVER_INTERFACE": str(interface)})
+
+
+def remove_device(client, device):
+    for key in [k for k in client.properties if k[0] == device]:
+        del client.properties[key]
+
+
+class CameraByDriverTest(unittest.TestCase):
+    def setUp(self):
+        self.client = IndiClient()
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
+        add_device(self.client, "pylibcamera Main", "/opt/indi_pylibcamera/bin/indi_pylibcamera")
+        add_device(self.client, "EQMod Mount", "indi_eqmod_telescope", 5)
+
+    def pick(self, **cfg):
+        return Camera(self.client, cfg).identify()
+
+    def test_driver_picks_its_camera_without_a_name(self):
+        self.assertEqual(self.pick(driver="indi_svbony_ccd"), "SVBONY SV905C")
+        # indi_pylibcamera gives its full path
+        self.assertEqual(self.pick(driver="indi_pylibcamera"), "pylibcamera Main")
+        self.assertEqual(driver_of(self.client, "pylibcamera Main"), "indi_pylibcamera")
+
+    def test_driver_without_a_camera(self):
+        with self.assertRaisesRegex(DeviceError, "no camera from indi_libcamera_ccd"):
+            self.pick(driver="indi_libcamera_ccd")
+
+    def test_name_picks_one_of_the_drivers_cameras(self):
+        add_device(self.client, "SVBONY SV305", "indi_svbony_ccd")
+        with self.assertRaisesRegex(DeviceError, "several cameras"):
+            self.pick(driver="indi_svbony_ccd")
+        self.assertEqual(self.pick(driver="indi_svbony_ccd", device="305"), "SVBONY SV305")
+        with self.assertRaisesRegex(DeviceError, "no camera matching"):
+            self.pick(driver="indi_svbony_ccd", device="pylibcamera")    # another driver's
+
+    def test_without_a_driver_names_pick_as_before(self):
+        self.assertEqual(self.pick(device="SV905"), "SVBONY SV905C")
+        with self.assertRaisesRegex(DeviceError, "several cameras"):
+            self.pick()
+        remove_device(self.client, "pylibcamera Main")
+        self.assertEqual(self.pick(), "SVBONY SV905C")      # the only camera
+
+
+@unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs (Linux)")
+class DriverManagerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fifo = os.path.join(tmp.name, "fifo")
+        os.mkfifo(self.fifo, 0o600)
+        self.reader = None
+        self.client = IndiClient()
+        self.client.connected, self.client.connections = True, 1
+        for name, value in (("SETTLE_S", 0.05), ("POLL_S", 0.01), ("RETRY_S", (0.2, 0.4))):
+            p = mock.patch.object(drivers, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(drivers.shutil, "which", lambda name: "/usr/bin/" + name)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def listen(self):
+        """Be indiserver: read the FIFO."""
+        self.reader = os.open(self.fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.reader)
+
+    def written(self) -> str:
+        try:
+            return os.read(self.reader, 65536).decode()
+        except BlockingIOError:
+            return ""
+
+    def run_manager(self, manager, steps):
+        """Run the manager while `steps` (an async function) checks on it."""
+        async def go():
+            task = asyncio.create_task(manager.run())
+            try:
+                await steps()
+            finally:
+                task.cancel()
+        asyncio.run(asyncio.wait_for(go(), 10))
+
+    def test_starts_the_driver_once_and_finds_its_camera(self):
+        self.listen()
+        add_device(self.client, "pylibcamera Main", "/opt/indi_pylibcamera/bin/indi_pylibcamera")
+        add_device(self.client, "EQMod Mount", "indi_eqmod_telescope", 5)
+        m = DriverManager(self.client, "indi_libcamera_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.1)
+            # The other Pi camera driver is stopped first, so the camera is free; the mount's
+            # driver is left alone. Then "stop" before "start": a copy running without a
+            # camera is replaced, never doubled.
+            self.assertEqual(self.written(), "stop indi_pylibcamera\n"
+                             "stop indi_libcamera_ccd\nstart indi_libcamera_ccd\n")
+            self.assertEqual(m.status()["state"], "starting")
+            self.assertEqual(m.status()["label"], "Raspberry Pi camera")
+            remove_device(self.client, "pylibcamera Main")
+            add_device(self.client, "libcamera Camera", "indi_libcamera_ccd")
+            await asyncio.sleep(0.6)
+            self.assertEqual(m.status()["state"], "running (libcamera Camera)")
+            self.assertEqual(self.written(), "")       # once is enough
+        self.run_manager(m, steps)
+
+    def test_other_camera_kept_while_the_chosen_one_cant_start(self):
+        self.listen()
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
+        m = DriverManager(self.client, "indi_qhy_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "")
+        with mock.patch.object(drivers.shutil, "which", lambda name: None):
+            self.run_manager(m, steps)
+
+    def test_running_driver_is_left_alone(self):
+        self.listen()
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.5)
+            self.assertEqual(self.written(), "")
+            self.assertEqual(m.status()["state"], "running (SVBONY SV905C)")
+        self.run_manager(m, steps)
+
+    def test_driver_without_a_camera_is_restarted_now_and_then(self):
+        self.listen()
+        m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.written().count("start indi_asi_ccd"), 1)
+            await asyncio.sleep(0.3)        # RETRY_S[0]: a camera plugged in since is found
+            self.assertEqual(self.written().count("start indi_asi_ccd"), 1)
+            self.assertIn("no camera found", m.status()["state"])
+        self.run_manager(m, steps)
+
+    def test_new_indi_server_gets_the_driver_again(self):
+        self.listen()
+        add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+        m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.2)
+            self.assertEqual(self.written(), "")
+            # indiserver restarted: its drivers are only the ones in DRIVERS
+            remove_device(self.client, "ZWO CCD ASI120MM")
+            self.client.connections += 1
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_asi_ccd\nstart indi_asi_ccd\n")
+        self.run_manager(m, steps)
+
+    def test_driver_not_installed(self):
+        self.listen()
+        m = DriverManager(self.client, "indi_qhy_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "")       # indiserver would retry it 10 times
+            self.assertIn("not installed", m.status()["state"])
+        with mock.patch.object(drivers.shutil, "which", lambda name: None):
+            self.run_manager(m, steps)
+
+    def test_without_the_fifo_it_only_says_so(self):
+        for host, fifo in (("localhost", self.fifo + ".missing"),   # Ekos's indiserver
+                           ("192.0.2.1", self.fifo)):               # another box's
+            self.client.host = host
+            m = DriverManager(self.client, "indi_svbony_ccd", fifo)
+
+            async def steps():
+                await asyncio.sleep(0.15)
+                self.assertIn("can't start drivers", m.status()["state"])
+            self.run_manager(m, steps)
+
+    def test_indiserver_not_reading(self):
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)    # nobody listens
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertIn("isn't running", m.status()["state"])
+        self.run_manager(m, steps)
+
+    def test_no_driver_chosen_does_nothing(self):
+        self.listen()
+        m = DriverManager(self.client, None, self.fifo)
+        self.run_manager(m, lambda: asyncio.sleep(0.15))
+        self.assertEqual(self.written(), "")
+        self.assertEqual(m.status(), {"driver": None, "label": None, "state": "not started by BorkedSight"})
+
+
+class WiringTest(unittest.TestCase):
+    def test_waiting_for_a_connection_to_a_server_without_drivers(self):
+        """It sends no properties, so only the connection itself can wake the waiter."""
+        async def go():
+            async def silent(reader, writer):
+                await reader.read()
+            server = await asyncio.start_server(silent, "127.0.0.1", 0)
+            client = IndiClient("127.0.0.1", server.sockets[0].getsockname()[1])
+            waiter = asyncio.create_task(client.wait_for(lambda: client.connected, 5))
+            await asyncio.sleep(0.05)        # waiting before the client even connects
+            client.start()
+            try:
+                self.assertTrue(await waiter)
+                self.assertEqual(client.connections, 1)
+            finally:
+                await client.stop()
+                server.close()
+        asyncio.run(go())
+
+    def test_status_says_how_the_driver_is_doing(self):
+        client = IndiClient()
+        client.connected = True
+        ctl = mock.Mock(status=lambda: {})
+        ctl.mount.device, ctl.camera.device = "EQMod Mount", None
+        web = WebServer(ctl, client, "127.0.0.1", 0, Path(tempfile.gettempdir()) / "none.jpg",
+                        drivers=DriverManager(client, "indi_libcamera_ccd", None))
+        status, _, body = asyncio.run(web._route("GET", "/api/status", b""))
+        self.assertEqual(json.loads(body)["indi"]["camera_driver"],
+                         {"driver": "indi_libcamera_ccd", "label": "Raspberry Pi camera",
+                          "state": "waiting for the INDI server"})
+
+    def test_indiserver_unit_makes_the_fifo_borkedsight_writes_to(self):
+        unit = (REPO / "deploy/pi/indiserver.service").read_text(encoding="utf-8")
+        fifo = DEFAULTS["indi"]["driver_fifo"]
+        self.assertIn(f"-f {fifo} $DRIVERS", unit)
+        self.assertIn(f"mkfifo -m 600 {fifo}", unit)
+        self.assertIn(f"RuntimeDirectory={Path(fifo).parent.name}\n", unit)
+        self.assertEqual(str(Path("/run") / Path(fifo).parent.name), str(Path(fifo).parent))
+
+    def test_default_driver_lists_leave_the_camera_to_borkedsight(self):
+        for path in ("deploy/pi/borkedsight-indi.default", "deploy/linux/setup-linux.sh"):
+            text = (REPO / path).read_text(encoding="utf-8")
+            line = next(ln for ln in text.splitlines() if ln.startswith("DRIVERS="))
+            self.assertFalse(set(line.split("=", 1)[1].strip('"').split()) & set(CAMERA_DRIVERS), path)
+        for path in ("deploy/pi/config.example.json", "deploy/linux/config.example.json"):
+            camera = json.loads((REPO / path).read_text(encoding="utf-8"))["camera"]
+            self.assertIn(camera["driver"], CAMERA_DRIVERS, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

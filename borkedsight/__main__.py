@@ -15,6 +15,7 @@ from .centering import Controller
 from .config import load_config
 from .devices import Camera, Mount
 from .display import make_display
+from .drivers import DriverManager
 from .indi import IndiClient
 from .lx200 import Lx200Server
 from .preview import AVAILABLE as PREVIEW_AVAILABLE, Previewer
@@ -42,6 +43,7 @@ async def run(cfg: dict, config_path: str | None = None) -> bool:
     previewer = Previewer(preview_path) if PREVIEW_AVAILABLE else None
     ctl = Controller(mount, camera, solver, cfg, data_dir, previewer)
     standalone = Standalone(mount, indi, cfg["standalone"])
+    drivers = DriverManager(indi, cfg["camera"].get("driver"), cfg["indi"].get("driver_fifo"))
 
     indi.start()
     if not indi_mount:
@@ -62,7 +64,7 @@ async def run(cfg: dict, config_path: str | None = None) -> bool:
                     sky_dir=cfg["planetarium"].get("dir") or data_dir / "planetarium",
                     https_port=cfg["web"].get("https_port"),
                     ssl_context=server_context(cfg["web"], data_dir) if cfg["web"].get("https_port") else None,
-                    standalone=standalone).start()
+                    standalone=standalone, drivers=drivers).start()
     if not PREVIEW_AVAILABLE:
         log.info("numpy/Pillow not installed: web preview disabled")
 
@@ -71,7 +73,7 @@ async def run(cfg: dict, config_path: str | None = None) -> bool:
     # it backs off while the mount is powered off, since each attempt makes EQMod log an
     # error. The camera is connected when it's first needed.
     # A serial handset logs its own connection state, so it isn't in this loop.
-    tasks = []
+    tasks = [asyncio.create_task(drivers.run())]     # starts the camera's driver, if one is chosen
     if standalone.manages_mount:
         tasks.append(asyncio.create_task(standalone.run()))
     discovered = (("mount", mount), ("camera", camera)) if indi_mount else (("camera", camera),)

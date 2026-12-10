@@ -44,11 +44,13 @@ root), then edit `config.json`:
 The scripts use `sudo` and are safe to run again. Then:
 
 1. Find the INDI device names with `indi_getprop "*.CONNECTION.*"` while indiserver runs.
-   Put part of the camera's name in `camera.device` and the mount's full name in
-   `mount.device`.
+   Put the mount's full name in `mount.device`. Choose the camera with `camera.driver`
+   (one of `config.CAMERA_DRIVERS`; BorkedSight starts that driver itself), or, with an
+   INDI server BorkedSight didn't start (Ekos), set `camera.driver` to null and put part of
+   the camera's name in `camera.device`.
 2. Set `optics.focal_length_mm` to the **guide scope's** focal length.
-3. If the drivers differ from the defaults, edit `DRIVERS` in
-   `/etc/default/borkedsight-indi`.
+3. If the mount's driver differs from the default, edit `DRIVERS` in
+   `/etc/default/borkedsight-indi`. Don't list a camera there that `camera.driver` names.
 4. `sudo systemctl restart indiserver borkedsight`, then check:
    * `systemctl status indiserver borkedsight`: both active
    * `journalctl -u borkedsight -n 50`: "Connected to INDI server", and no "Standalone:

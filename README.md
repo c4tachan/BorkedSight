@@ -150,7 +150,7 @@ git clone https://github.com/c4tachan/BorkedSight.git ~/BorkedSight
 cd ~/BorkedSight
 sh deploy/linux/setup-linux.sh       # SKIP_INDISERVER=1 if KStars/Ekos runs the drivers
 nano config.json                     # created from deploy/linux/config.example.json
-sudo nano /etc/default/borkedsight-indi   # the INDI drivers for your mount and camera
+sudo nano /etc/default/borkedsight-indi   # the INDI driver for your mount (the camera's: see below)
 sudo systemctl restart indiserver borkedsight
 ```
 
@@ -196,10 +196,10 @@ everything below already installed:
 2. Before ejecting the card, you can change the hotspot's name and password in
    `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
 3. Boot the Pi and open its [settings page](#settings-page-and-profiles), `http://<pi>/config`
-   (`http://10.42.0.1/config` on the Pi's own hotspot), to set the camera, mount and
-   guide scope focal length, or SSH in and edit
-   `/opt/borkedsight/config.json`. Change the drivers in `/etc/default/borkedsight-indi`
-   if needed, then `sudo systemctl restart indiserver borkedsight`.
+   (`http://10.42.0.1/config` on the Pi's own hotspot), to set the mount and guide scope
+   focal length and pick the camera ([Choosing the guide camera](#choosing-the-guide-camera)),
+   or SSH in and edit `/opt/borkedsight/config.json`. The mount's INDI driver is in
+   `/etc/default/borkedsight-indi`; after changing it, `sudo systemctl restart indiserver borkedsight`.
 
 The image is built by GitHub Actions ([image.yml](.github/workflows/image.yml) and
 [deploy/image/build-image.sh](deploy/image/build-image.sh)). To build your own, fork the
@@ -221,9 +221,10 @@ nano config.json                    # created from deploy/pi/config.example.json
 sudo reboot
 ```
 
-* **Drivers** are listed in `/etc/default/borkedsight-indi` (EQMod, SVBONY and GPSD by
-  default). A Meade Autostar can skip INDI (see
-  [Meade Autostar on a serial port](#meade-autostar-on-a-serial-port)).
+* **Drivers** for the mount and GPS are listed in `/etc/default/borkedsight-indi` (EQMod
+  and GPSD by default). BorkedSight starts the camera's (see
+  [Choosing the guide camera](#choosing-the-guide-camera)). A Meade Autostar can skip INDI
+  (see [Meade Autostar on a serial port](#meade-autostar-on-a-serial-port)).
 * **Wi-Fi:** at boot the Pi joins a known network if one is in range (home, for SSH and
   updates). Otherwise, after a minute, it starts the **BorkedSight** hotspot (default
   password `borkedsight`; change it in `borkedsight-hotspot.txt` on the SD card's boot
@@ -395,8 +396,8 @@ under each setting; settings that differ from the default say what the default i
   makes a profile the running configuration; **Load into form** lets you look at or change
   one first. Profiles are JSON files in `<data_dir>/profiles/` (`~/.local/share/borkedsight/profiles`
   by default), so they can be copied between boxes.
-* Settings that name a program to run or a directory to write to (`solver.executable`,
-  `solver.extra_args`, `standalone.set_clock_command`, `data_dir`) are shown greyed out and
+* Settings that name a program to run or a place to write to (`solver.executable`,
+  `solver.extra_args`, `standalone.set_clock_command`, `indi.driver_fifo`, `data_dir`) are shown greyed out and
   can only be changed in `config.json`, because anyone who can open the page could change
   them. Activating a profile keeps the ones in `config.json`.
 * The service user must be able to write `config.json`. `setup-pi.sh` sees to that; on a Pi
@@ -591,6 +592,37 @@ no downsampling, which dense Milky Way fields sometimes need.
 Pressing an arrow button in the app stops the goto or centering in progress, so the loop
 doesn't fight you. Focus mode keeps running while you nudge.
 
+## Choosing the guide camera
+
+On a box with its own INDI server (the Pi image, `setup-pi.sh`, `setup-linux.sh`), pick the
+camera under **Settings → Guide camera → Camera** and press **Save + restart**. There's
+nothing else to change:
+
+* BorkedSight starts that camera's INDI driver and uses its camera, found without a device
+  name. It also stops the other listed cameras' drivers, if they're running.
+* The choices are SVBONY, ZWO ASI, QHY, Player One, the Raspberry Pi camera
+  (`indi_libcamera_ccd`, which the Pi image includes; `indi_pylibcamera` if you've installed it)
+  and the CCD simulator. The driver must be installed: `ls /usr/bin/indi_*` lists them.
+* While the driver finds no camera, BorkedSight restarts it now and then (after 30 s, then
+  up to every 5 minutes), because USB camera drivers only look for cameras when they start.
+  A camera plugged in later is found that way.
+* **Camera device** is only needed to pick one of several cameras of the same kind. Changing
+  the camera clears it.
+* The pixel size comes from the camera (the image's FITS header), so leave
+  `optics.pixel_size_um` empty unless the camera doesn't give one.
+
+The driver is started through indiserver's control FIFO, `/run/borkedsight-indi/fifo`
+(`indiserver -f`), which `indiserver.service` creates. Boxes set up before December 2026
+don't have it: run the setup script again, which also keeps your `/etc/default/borkedsight-indi`.
+A camera driver listed there (like `indi_svbony_ccd` on older boxes) can stay. BorkedSight
+leaves it running if it's the camera chosen, and stops it if another camera is chosen.
+
+**Started by the INDI server** (what a config without `camera.driver` means; the Pi image and
+setup scripts choose SVBONY instead) is the choice for an INDI server BorkedSight didn't start,
+such as Ekos's: the camera's driver must already be running,
+and BorkedSight takes the only camera, or the one matching **Camera device**. The control
+page's status line says when the chosen camera's driver isn't running or isn't installed.
+
 ## Camera robustness
 
 Every exposure has a timeout. A hung exposure is aborted and retried. If it hangs again, the
@@ -609,7 +641,10 @@ Gain and similar settings use the driver's property names. List them with
 |---|---|
 | After centering, the app's reticle is consistently ~0.3° off the target, mostly in RA | The app is sending J2000: set `lx200.epoch` to `"j2000"` (then calibrate again) |
 | Centered on one side of the meridian, but tens of arcminutes off after a flip | Same cause: the app's epoch doesn't match `lx200.epoch`. Compare a synced star's coordinates in the log ("Manual sync to ...") with its catalogue J2000 position |
-| "several cameras found" | Set `camera.device` to part of the guide camera's INDI name |
+| "several cameras found" | Pick the camera on the Settings page, or set `camera.device` to part of the guide camera's INDI name |
+| Status line: "camera: ? (…: not installed on this box)" | That camera's INDI driver isn't installed (`ls /usr/bin/indi_*`). The Pi image has them all; `deploy/pi/install-thirdparty.sh` adds SVBONY's, `deploy/pi/build-indi.sh` the rest |
+| Status line: "camera: ? (…: BorkedSight can't start drivers on this INDI server)" | The INDI server has no control FIFO: it's Ekos's, or it was set up before December 2026 (run the setup script again). Or add the driver to `/etc/default/borkedsight-indi` |
+| Status line: "camera: ? (…: no camera found yet)" | The driver is running but sees no camera: check the cable (USB cameras: plug in and wait up to 5 minutes, or `sudo systemctl restart indiserver borkedsight`) |
 | Raspberry Pi camera: `rpicam-hello --list-cameras` says "No cameras available" | Power off and check the ribbon cable: contacts facing the board at both ends, latches closed. Then check `camera_auto_detect=1` in `/boot/firmware/config.txt` (`setup-pi.sh` sets it; other makers' cameras need their own `dtoverlay=` line instead) and reboot |
 | Raspberry Pi camera found, but pictures fail ("rpicam-apps currently only supports the Raspberry Pi platforms") | The Pi runs the cut-down GPU firmware, which has no camera image processor. Boxes set up before December 2026, including the v0.1.0-alpha.1 image, have `gpu_mem=16` in `/boot/firmware/config.txt`: put a `#` in front of it and reboot. (A current `setup-pi.sh` does this) |
 | Solves slow or fail | Set `optics.focal_length_mm`; try a longer `camera.exposure_s`; check the ASTAP database |

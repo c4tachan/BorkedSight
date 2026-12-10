@@ -138,7 +138,7 @@ function control(f, v) {
     return `<input type="checkbox" id="${id}"${v ? ' checked' : ''}${dis}>`;
   if (f.kind === 'choice')
     return `<select id="${id}"${dis}>` + f.choices.map(c =>
-      `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${c === null ? '(none)' : esc(c)}</option>`).join('') + '</select>';
+      `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${esc(choiceLabel(f, c))}</option>`).join('') + '</select>';
   if (f.kind === 'json')
     return `<textarea id="${id}" rows="${show(v).length > 40 ? 3 : 1}" spellcheck="false"${dis}>${esc(show(v))}</textarea>`;
   const num = f.kind === 'int' || f.kind === 'float';
@@ -147,20 +147,30 @@ function control(f, v) {
     + ` value="${esc(show(v))}"${f.null ? ' placeholder="(none)"' : ''}${dis}>`;
 }
 
+function choiceLabel(f, c) {
+  const i = f.labels ? f.choices.indexOf(c) : -1;
+  return i >= 0 ? f.labels[i] : c === null ? '(none)' : String(c);
+}
+
 function renderForm(values) {
   const groups = C.sections.map(s => ({ ...s, fields: C.fields.filter(f =>
     s.key ? f.path.startsWith(s.key + '.') : !f.path.includes('.')) }));
   $('form').innerHTML = groups.filter(g => g.fields.length).map(g => `<section><h2>${esc(g.title)}</h2>` +
     g.fields.map(f => {
       const v = values[f.path], d = C.defaults[f.path];
+      const dflt = f.kind === 'choice' ? choiceLabel(f, d) : show(d) || '(none)';
       const hint = [f.hint, f.locked ? 'Set in the config file.' : '',
-                    JSON.stringify(d) !== JSON.stringify(v) ? `Default: ${show(d) || '(none)'}` : ''].filter(Boolean).join(' ');
+                    JSON.stringify(d) !== JSON.stringify(v) ? `Default: ${dflt}` : ''].filter(Boolean).join(' ');
       const lbl = `<label for="${idFor(f.path)}">` + (f.kind === 'bool' ? control(f, v) : '') + esc(f.label) + '</label>';
       return `<div class="field${f.kind === 'bool' ? ' check' : ''}" data-path="${esc(f.path)}">${lbl}`
         + (f.kind === 'bool' ? '' : control(f, v)) + (hint ? `<p class="hint">${esc(hint)}</p>` : '') + '</div>';
     }).join('') + '</section>').join('');
   for (const el of $('form').querySelectorAll('input, select, textarea'))
     el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', changed);
+  // A device name is the old camera's: the new kind of camera is found without one
+  const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
+  if (camera && device)
+    camera.addEventListener('change', () => { device.value = ''; changed(); });
   changed();
 }
 

@@ -28,11 +28,25 @@ def _has_interface(client: IndiClient, device: str, bit: int) -> bool:
         return False
 
 
-def _pick_device(client: IndiClient, interface: int, required_prop: str, wanted: str | None, kind: str) -> str:
+def driver_of(client: IndiClient, device: str) -> str | None:
+    """The program running a device (DRIVER_INFO.DRIVER_EXEC), e.g. "indi_asi_ccd". Some
+    drivers give their full path (indi_pylibcamera), so only the file name."""
+    info = client.get(device, "DRIVER_INFO")
+    exe = (info.elements.get("DRIVER_EXEC") or "").strip() if info else ""
+    return exe.replace("\\", "/").rsplit("/", 1)[-1] or None
+
+
+def _pick_device(client: IndiClient, interface: int, required_prop: str, wanted: str | None, kind: str,
+                 driver: str | None = None) -> str:
     # DRIVER_INFO is published even while a device is disconnected, unlike functional
     # properties such as CCD_EXPOSURE, which drivers delete on disconnect.
     candidates = sorted({d for d in client.devices() if _has_interface(client, d, interface)}
                         | set(client.devices_with(required_prop)))
+    if driver:
+        # Only that driver's devices (the Settings page's Camera choice)
+        candidates = [d for d in candidates if driver_of(client, d) == driver]
+        if not candidates:
+            raise DeviceError(f"no {kind} from {driver} yet (is it plugged in?)")
     if wanted:
         exact = [d for d in candidates if d == wanted]
         if exact:
@@ -368,7 +382,7 @@ class Camera:
         """Find the camera's INDI device name without connecting it."""
         if self.device is None or self.device not in self.client.devices():
             self.device = _pick_device(self.client, CCD_INTERFACE, "CCD_EXPOSURE",
-                                       self.cfg.get("device"), "camera")
+                                       self.cfg.get("device"), "camera", self.cfg.get("driver"))
             log.info("Using camera %s", self.device)
         return self.device
 

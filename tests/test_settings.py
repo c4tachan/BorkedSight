@@ -46,6 +46,9 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(check_value(F["mount.type"], "altaz"), "altaz")
         self.assertIsNone(check_value(F["display.type"], None))
         self.assertEqual(check_value(F["camera.device"], "  ZWO  "), "ZWO")
+        self.assertIsNone(check_value(F["camera.device"], ""))     # the only camera
+        self.assertEqual(check_value(F["camera.driver"], "indi_libcamera_ccd"), "indi_libcamera_ccd")
+        self.assertIsNone(check_value(F["camera.driver"], None))
         self.assertIsNone(check_value(F["standalone.gps_device"], " "))
         self.assertEqual(check_value(F["standalone.site"], '{"lat": 45.5, "lon": -93}'),
                          {"lat": 45.5, "lon": -93})
@@ -57,7 +60,8 @@ class SchemaTest(unittest.TestCase):
                           ("mount.type", "dob"), ("mount.sync_when_lost", "yes"),
                           ("camera.numbers", "[1]"), ("camera.numbers", "{bad"),
                           ("solver.search_radius_deg", "{}"), ("camera.device", 5),
-                          ("camera.device", ""), ("indi.host", " "),
+                          ("camera.driver", "rm -rf /"), ("camera.driver", "indi_lx200autostar"),
+                          ("indi.host", " "),
                           ("web.port", 0), ("web.port", 70000), ("camera.binning", 0),
                           ("camera.exposure_s", -1), ("display.brightness", 300),
                           ("display.address", "zz"), ("display.address", "0x300"),
@@ -69,6 +73,15 @@ class SchemaTest(unittest.TestCase):
                           ("camera.switches", '{"P": 1}')]:
             with self.assertRaises(ValueError, msg=f"{path}={bad!r}"):
                 check_value(F[path], bad)
+
+    def test_choice_labels_match_the_choices(self):
+        for f in FIELDS:
+            if "labels" in f:
+                self.assertEqual(len(f["labels"]), len(f["choices"]), f["path"])
+        F = FIELD_BY_PATH["camera.driver"]
+        self.assertEqual(dict(zip(F["choices"], F["labels"]))["indi_libcamera_ccd"], "Raspberry Pi camera")
+        # The FIFO is a file BorkedSight writes to: only the config file may say where
+        self.assertTrue(FIELD_BY_PATH["indi.driver_fifo"]["locked"])
 
 
 class StoreTest(unittest.TestCase):
