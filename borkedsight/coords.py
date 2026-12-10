@@ -106,6 +106,17 @@ def alt_az(ra_h: float, dec_deg: float, lat_deg: float, lon_east_deg: float,
     return math.degrees(alt), math.degrees(az) % 360.0
 
 
+def zenith_position_angle(ra_h: float, dec_deg: float, lat_deg: float, lon_east_deg: float,
+                          jd: float | None = None) -> float:
+    """Which way is up at JNow coords: the zenith's position angle (deg, north through east),
+    the parallactic angle. A camera on an alt-az mount keeps its angle to it, so its field
+    turns on the sky by as much as this changes (field rotation)."""
+    ha = math.radians((lst_hours(lon_east_deg, jd) - ra_h) * 15.0)    # zenith's RA is the LST
+    dec, lat = math.radians(dec_deg), math.radians(lat_deg)
+    return math.degrees(math.atan2(math.sin(ha) * math.cos(lat),
+                                   math.cos(dec) * math.sin(lat) - math.sin(dec) * math.cos(lat) * math.cos(ha)))
+
+
 # --------------------------------------------------------------------------
 # Sexagesimal
 # --------------------------------------------------------------------------
@@ -128,6 +139,8 @@ def parse_sexagesimal(text: str) -> float:
     value = 0.0
     for i, p in enumerate(parts):
         value += float(p) / (60.0 ** i)
+    if not math.isfinite(value):
+        raise ValueError(f"bad angle {text!r}")
     return sign * value
 
 

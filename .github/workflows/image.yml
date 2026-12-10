@@ -85,9 +85,7 @@ jobs:
             --output "BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest"
           pre=""
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac     # v0.1.0-rc1: a test release
-          gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
-            "BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest" "$NAME.img.xz" "$NAME.img.xz.sha256" \
-            --notes "$(cat <<EOF
+          cat > notes.md <<EOF
           Ready-made Raspberry Pi image (64-bit; Pi Zero 2 W, 3, 4, 5), built from $base.
 
           **To flash it:** download \`BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest\` and double-click it
@@ -98,5 +96,16 @@ jobs:
           Picking the \`.img.xz\` with "Use custom" also works, but then Imager offers no settings.
 
           See "Ready-made Raspberry Pi image" in the README for what's inside and how to configure it.
+
+          \`planetarium.tar.gz\` is the web page's planetarium (Stellarium Web Engine, AGPL v3, and its
+          sky data); see "Planetarium" in the README to install it.
           EOF
-          )"
+          files="BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest $NAME.img.xz $NAME.img.xz.sha256"
+          # The planetarium workflow may have made the release, before this or between the
+          # check and the create (then the create fails): either way, fill it in.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+             || ! gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
+                  --notes-file notes.md $files; then
+            gh release edit "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" --notes-file notes.md
+            gh release upload "$GITHUB_REF_NAME" $files --clobber
+          fi

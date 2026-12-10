@@ -43,6 +43,12 @@ DEFAULTS: dict = {
         "align_prompt_s": 3.0,      # no slew or ENTER for this long before a prompt on the screen is answered
         "align_timeout_s": 600,
     },
+    # The main (visual) scope, for the planetarium's cross and field circles. Each eyepiece's
+    # true field is its apparent field x its focal length / the scope's focal length.
+    "main_scope": {
+        "focal_length_mm": None,
+        "eyepieces": [],            # e.g. [{"name": "25 mm Plossl", "focal_length_mm": 25, "afov_deg": 52}]
+    },
     "camera": {
         "device": "SV905",          # substring of the INDI device name
         "exposure_s": 2.0,
@@ -82,7 +88,16 @@ DEFAULTS: dict = {
         # Off: Sync only corrects the pointing offset, instantly.
         "sync_calibrates": True,
     },
-    "web": {"host": "0.0.0.0", "port": 8095},
+    # The web page, on the standard ports so a browser needs no port number. Ports below 1024
+    # need the service's permission (CAP_NET_BIND_SERVICE in borkedsight.service); without
+    # it, or if another web server has them, the page uses 8095 and 8443 instead.
+    "web": {
+        "host": "0.0.0.0",
+        "port": 80,
+        "https_port": 443,          # None: no HTTPS. Phones need it for the planetarium's Motion button
+        "cert_file": None,          # None: a self-signed certificate made in <data_dir>/tls
+        "key_file": None,
+    },
     # Setting the mount up. Ekos does some of this when its profile starts, but nothing
     # guarantees the mount gets connected, and a standalone box has no Ekos at all.
     "standalone": {
@@ -110,6 +125,17 @@ DEFAULTS: dict = {
         "dc_gpio": None, "reset_gpio": None,    # None: the type's (Waveshare: 24 and 25)
         "brightness": 40,           # 0-255; low values are kinder to dark-adapted eyes
         "rotate": False,            # turn the picture 180 degrees
+    },
+    # The planetarium page (/sky): Stellarium Web Engine, installed separately (see README).
+    "planetarium": {
+        "dir": None,                # the engine and its sky data; None: <data_dir>/planetarium
+        "fov_circles_arcmin": [],   # more circles around the cross (diameters), besides the eyepieces'
+        "crosshair_arcmin": None,   # the cross's size; None: the widest circle, or 30' without any
+        "guide_fov": True,          # outline the guide camera's field (known after a solve)
+        # Colour sky photos (the Digitized Sky Survey, as Stellarium Web shows them), from a copy
+        # on the box if tools/install-planetarium.sh made one, else from here when the phone
+        # has internet. None: only the copy on the box.
+        "dss_url": "https://data.stellarium.org/surveys/dss",
     },
     "data_dir": "~/.local/share/borkedsight",
 }
@@ -149,6 +175,7 @@ def _field(path, kind, label, hint="", *, choices=None, null=False, locked=False
 
 SECTIONS: list[tuple[str, str]] = [
     ("optics", "Guide scope"),
+    ("main_scope", "Main scope"),
     ("camera", "Guide camera"),
     ("mount", "Mount"),
     ("solver", "Plate solver"),
@@ -159,6 +186,7 @@ SECTIONS: list[tuple[str, str]] = [
     ("web", "Web page"),
     ("indi", "INDI server"),
     ("display", "Status screen"),
+    ("planetarium", "Planetarium"),
     ("", "Other"),
 ]
 
@@ -167,6 +195,13 @@ FIELDS: list[dict] = [
            "The guide scope's, not the main scope's. Needed for reliable solving.", null=True),
     _field("optics.pixel_size_um", "float", "Pixel size (µm)",
            "Normally read from the camera's FITS header; set it if the header has none.", null=True),
+
+    _field("main_scope.focal_length_mm", "float", "Main scope focal length (mm)",
+           "The telescope you look through. With the eyepieces below, the planetarium draws "
+           "each eyepiece's field around the scope's cross.", null=True),
+    _field("main_scope.eyepieces", "json", "Eyepieces",
+           'Each with its focal length and apparent field: [{"name": "25 mm", "focal_length_mm": 25, '
+           '"afov_deg": 52}, {"name": "10 mm", "focal_length_mm": 10, "afov_deg": 68}]'),
 
     _field("camera.device", "str", "Camera device", "Part of the guide camera's INDI device name"),
     _field("camera.exposure_s", "float", "Exposure (s)"),
@@ -196,7 +231,7 @@ FIELDS: list[dict] = [
            "after each solve.", choices=["offset", "sync"]),
     _field("mount.slew_timeout_s", "float", "Slew timeout (s)"),
     _field("mount.settle_s", "float", "Settle time after a slew (s)"),
-    _field("mount.min_altitude_deg", "float", "Horizon limit (°)", "Gotos below this are refused"),
+    _field("mount.min_altitude_deg", "float", "Horizon limit (°)", "Gotos and centering below this are refused"),
     _field("mount.sync_when_lost", "bool", "Sync when lost",
            '"Solve here" syncs a mount that reports no position (a rough one-point alignment)'),
     _field("mount.align_method", "str", "Handset alignment method",
@@ -234,7 +269,9 @@ FIELDS: list[dict] = [
     _field("standalone.unpark", "bool", "Unpark the mount", "Each time it's connected"),
     _field("standalone.gps_device", "str", "GPS device",
            'INDI GPS device the mount takes location and time from, e.g. "GPSD"', null=True),
-    _field("standalone.app_site_time", "bool", "Use the app's location and time"),
+    _field("standalone.app_site_time", "bool", "Use the app's location and time",
+           "From a star-chart app, and from a phone opening the planetarium page: the box's "
+           "clock and the mount's site and time"),
     _field("standalone.system_time", "bool", "Send this box's clock to the mount",
            "Only when the clock is synchronised"),
     _field("standalone.site", "json", "Fixed site",
@@ -248,7 +285,14 @@ FIELDS: list[dict] = [
     _field("lx200.port", "int", "Port"),
 
     _field("web.host", "str", "Listen address", '"0.0.0.0": every network interface'),
-    _field("web.port", "int", "Port", "The page moves to this port after a restart"),
+    _field("web.port", "int", "Port", "80: no port in the address. The page moves to this port "
+           "after a restart"),
+    _field("web.https_port", "int", "HTTPS port",
+           "443: no port in the address. Phones need HTTPS for the planetarium's Motion button. "
+           "Empty: no HTTPS", null=True),
+    _field("web.cert_file", "str", "HTTPS certificate file",
+           "Empty: a self-signed one, made at the first start", null=True, locked=True),
+    _field("web.key_file", "str", "HTTPS key file", null=True, locked=True),
 
     _field("indi.host", "str", "Host"),
     _field("indi.port", "int", "Port"),
@@ -271,6 +315,21 @@ FIELDS: list[dict] = [
     _field("display.brightness", "int", "Brightness (0-255)"),
     _field("display.rotate", "bool", "Rotate 180°"),
 
+    _field("planetarium.fov_circles_arcmin", "json", "More field circles (′)",
+           "Diameters in arcminutes, drawn around the scope's cross besides the eyepieces' fields, "
+           "e.g. a finder's: [300]"),
+    _field("planetarium.crosshair_arcmin", "float", "Cross size (′)",
+           "Empty: as wide as the widest circle (30′ without any)", null=True),
+    _field("planetarium.guide_fov", "bool", "Show the guide camera's field",
+           "Outlined after the first solve"),
+    _field("planetarium.dss_url", "str", "Online sky photos",
+           "Where phones with internet load the colour sky photos (DSS) from, when the box has "
+           "no copy of its own. Empty: only the box's copy. Each phone can turn the photos off "
+           "(Images button).", null=True),
+    _field("planetarium.dir", "str", "Planetarium directory",
+           "Stellarium Web Engine and its sky data. Empty: <data directory>/planetarium",
+           null=True, locked=True),
+
     _field("data_dir", "str", "Data directory", locked=True),
 ]
 
@@ -278,6 +337,7 @@ FIELDS: list[dict] = [
 # BorkedSight from starting or makes no sense.
 RANGES: dict[str, tuple[float, float]] = {
     "optics.focal_length_mm": (1, 10000), "optics.pixel_size_um": (0.1, 100),
+    "main_scope.focal_length_mm": (1, 30000), "planetarium.crosshair_arcmin": (0.1, 1200),
     "camera.exposure_s": (0.001, 3600), "camera.binning": (1, 8),
     "camera.timeout_margin_s": (0, 3600), "camera.retries": (0, 20),
     "mount.serial_baud": (300, 1000000), "mount.poll_interval_s": (0.1, 60),
@@ -288,7 +348,8 @@ RANGES: dict[str, tuple[float, float]] = {
     "centering.tolerance_arcsec": (1, 36000), "centering.max_iterations": (0, 50),
     "centering.retry_exposure_factor": (1, 20),
     "focus.exposure_s": (0.001, 3600), "focus.max_minutes": (0.1, 1440),
-    "lx200.port": (1, 65535), "web.port": (1, 65535), "indi.port": (1, 65535),
+    "lx200.port": (1, 65535), "web.port": (1, 65535), "web.https_port": (1, 65535),
+    "indi.port": (1, 65535),
     "display.bus": (0, 99), "display.brightness": (0, 255),
     "display.dc_gpio": (0, 63), "display.reset_gpio": (0, 63),
 }
@@ -397,6 +458,18 @@ def _check_json_shape(field: dict, value) -> None:
                 or not all(_is_number(value[k]) for k in ("lat", "lon")) \
                 or not -90 <= value["lat"] <= 90 or not -180 <= value["lon"] <= 360:
             raise ValueError(f'{label}: {{"lat": 45.0, "lon": -93.0}} (degrees, east positive)')
+    elif path == "main_scope.eyepieces":
+        ok = len(value) <= 20 and all(
+            isinstance(e, dict) and set(e) <= {"name", "focal_length_mm", "afov_deg"}
+            and _is_number(e.get("focal_length_mm")) and 0 < e["focal_length_mm"] <= 200
+            and _is_number(e.get("afov_deg")) and 0 < e["afov_deg"] <= 130
+            and isinstance(e.get("name", ""), str) for e in value)
+        if not ok:
+            raise ValueError(f'{label}: up to 20 like {{"name": "25 mm", "focal_length_mm": 25, '
+                             f'"afov_deg": 52}} (the name is optional)')
+    elif path == "planetarium.fov_circles_arcmin":
+        if len(value) > 8 or not all(_is_number(r) and 0 < r <= 1200 for r in value):
+            raise ValueError(f"{label}: up to 8 diameters in arcminutes (0-1200), e.g. [20, 52]")
     elif path == "camera.numbers":
         for members in value.values():
             if not isinstance(members, dict) or not all(_is_number(v) for v in members.values()):

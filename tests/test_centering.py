@@ -222,6 +222,19 @@ class CenteringTests(unittest.TestCase):
             self.assertIn("not connected", await ctl.unpark())
         asyncio.run(scenario())
 
+    def test_center_refuses_a_target_below_the_horizon_limit(self):
+        async def scenario():
+            ctl = self.make_controller()
+            self.cfg["mount"]["min_altitude_deg"] = 10
+            self.mount.observer = (50.0, 0.0)
+            ctl.target = (3.0, -80.0)        # chosen earlier; never rises at latitude 50
+            gotos = self.mount.gotos
+            self.assertIn("below horizon limit", ctl.center())
+            self.assertIsNone(ctl._task)
+            self.assertEqual(self.mount.gotos, gotos)
+            self.assertIn("Centering refused", ctl.events[-1]["msg"])
+        asyncio.run(scenario())
+
     def test_joystick(self):
         async def scenario():
             ctl = self.make_controller()
@@ -294,6 +307,76 @@ class CenteringTests(unittest.TestCase):
             self.assertFalse(ctl.busy)
             self.assertIn("stopped: joystick", ctl.detail)
             await ctl.joystick(0, 0)
+        asyncio.run(scenario())
+
+    def test_planetarium_status(self):
+        async def scenario():
+            ctl = self.make_controller()
+            st = ctl.status()
+            self.assertIsNone(st["guide_frame"])
+            self.assertIsNone(st["site"])
+            self.cfg["standalone"]["site"] = {"lat": 45.0, "lon": 267.0}   # east longitude, wrapped
+            self.assertEqual(ctl.status()["site"], [45.0, -93.0])
+            self.mount.observer = (50.0, 10.0)                           # the mount's own wins
+            self.assertEqual(ctl.status()["site"], [50.0, 10.0])
+            self.mount.observer = None
+
+            star = (5.92, 7.41)
+            self.mount.point_truly_at(*star)
+            self.assertIsNone(ctl.calibrate(star, "Betelgeuse"))   # the boresight is off-center
+            await self.finish(ctl)
+            self.assertIsNone(ctl.goto(4.0, 25.0))
+            await self.finish(ctl)
+            st = ctl.status()
+            # Pointing in J2000 for the sky chart: what the app is told, precessed back.
+            ra2k, dec2k = jnow_to_j2000(*ctl.reported_position())
+            self.assertAlmostEqual(st["pointing_j2000"][0], ra2k, places=6)
+            self.assertAlmostEqual(st["pointing_j2000"][1], dec2k, places=6)
+            self.assertGreater(abs(st["pointing_j2000"][0] - st["pointing"]["ra"]), 0.01)   # precessed
+            # The guide frame around the main scope: [east, north] arcminutes per corner.
+            corners = st["guide_frame"]
+            self.assertEqual(len(corners), 4)
+            side = lambda a, b: math.dist(corners[a], corners[b])
+            self.assertAlmostEqual(side(0, 1), WIDTH * 3.87 / 60, delta=0.2)
+            self.assertAlmostEqual(side(1, 2), HEIGHT * 3.87 / 60, delta=0.2)
+            # The guide image's center is where the boresight's offset says, turned by the
+            # frame's rotation: (905, 212) is right of and above center in pixels.
+            cx = sum(c[0] for c in corners) / 4
+            cy = sum(c[1] for c in corners) / 4
+            dx, dy = (WIDTH + 1) / 2 - TRUE_BORESIGHT[0], (HEIGHT + 1) / 2 - TRUE_BORESIGHT[1]
+            c, s = math.cos(ROTATION), math.sin(ROTATION)
+            # Sky offsets from the simulated CD matrix (degrees -> arcmin; xi points east). A
+            # linear estimate, and the corners' mean isn't exactly the center on the sphere.
+            want = ((-c * dx + s * dy) * 3.87 / 60, (s * dx + c * dy) * 3.87 / 60)
+            self.assertAlmostEqual(cx, want[0], delta=0.15)
+            self.assertAlmostEqual(cy, want[1], delta=0.15)
+        asyncio.run(scenario())
+
+    def test_guide_frame_turns_with_field_rotation_and_waits_for_a_new_pier_side(self):
+        async def scenario():
+            ctl = self.make_controller()
+            self.cfg["standalone"]["site"] = {"lat": 35.0, "lon": -80.0}
+            up = [10.0]                              # the zenith's position angle, as time goes on
+            with mock.patch("borkedsight.centering.zenith_position_angle", lambda *a: up[0]):
+                self.mount.point_truly_at(5.92, 7.41)
+                self.assertIsNone(ctl.calibrate((5.92, 7.41), "Betelgeuse"))
+                await self.finish(ctl)
+                solved = ctl.status()["guide_frame"]
+                up[0] = 40.0                         # later or elsewhere: up has turned 30 deg
+                turned = ctl.status()["guide_frame"]
+                self.mount.altaz = False             # an equatorial mount's camera doesn't turn
+                self.assertEqual(ctl.status()["guide_frame"], solved)
+                self.mount.altaz = True
+                self.mount.pier = "east"             # flipped: the west side's frame is upside down
+                self.assertIsNone(ctl.status()["guide_frame"])
+                self.mount.pier = "west"
+                ctl.clear_calibration()              # drawn around the old boresight: gone too
+                self.assertIsNone(ctl.status()["guide_frame"])
+            # Each corner turned 30 deg about the main scope (towards east from north), same size.
+            for (e0, n0), (e1, n1) in zip(solved, turned):
+                self.assertAlmostEqual(math.hypot(e1, n1), math.hypot(e0, n0), delta=0.01)
+                d = math.degrees(math.atan2(e1, n1) - math.atan2(e0, n0))
+                self.assertAlmostEqual((d + 180) % 360 - 180, 30, delta=0.1)
         asyncio.run(scenario())
 
     def test_calibrate_then_center(self):
@@ -609,12 +692,14 @@ class CenteringTests(unittest.TestCase):
 
         async def scenario():
             ctl = self.make_controller()
-            ctl.target = (1.0, 30.0)
-            ctl.center()
+            # On the meridian, so the horizon limit never refuses it whatever the time of day.
+            target = (lst_hours(-93.0), 30.0)
+            ctl.target = target
+            self.assertIsNone(ctl.center())
             await self.finish(ctl)
             self.assertEqual(ctl.state, "failed")
             self.assertIn("no position", ctl.detail)
-            ctl.sync_to(1.0, 30.0)
+            ctl.sync_to(*target)
             self.assertEqual(ctl.offsets, {})
             self.assertEqual(self.hints, [])
         asyncio.run(scenario())

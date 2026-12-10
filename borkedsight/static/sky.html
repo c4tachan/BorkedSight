@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>BorkedSight sky</title>
+<style>
+  /* Two modes, switched by the mode button and remembered on this phone.
+     Normal: true-colour sky, neutral panels. Night: the control page's red-on-black palette,
+     and the sky turned red and dimmed by a CSS filter on the canvas (stars and labels keep
+     their brightness order), so nothing on the screen spoils dark-adapted eyes. */
+  :root { --barh:0px; --joy-bg:rgba(16,20,28,.8); --joybtn-bg:rgba(16,20,28,.7);
+          --bg:#000; --panel:rgba(16,20,28,.85); --line:#3a4454; --fg:#dfe5ec; --dim:#8b96a5; --hi:#ffcc4d; --stop:#ff5a5a; }
+  body.night { --joy-bg:rgba(20,0,0,.86); --joybtn-bg:rgba(20,0,0,.85); --panel:rgba(20,0,0,.88); --line:#3a0000; --fg:#d02020; --dim:#7a1010; --hi:#ff4040; --stop:#ff4040; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif;
+               overflow:hidden; overscroll-behavior:none; }
+  #stel { position:fixed; inset:0; width:100%; height:100%; touch-action:none; display:block; }
+  body.night #stel { filter: grayscale(1) sepia(1) saturate(8) hue-rotate(-50deg) brightness(.75); }
+  .bar { position:fixed; left:0; right:0; display:flex; gap:6px; padding:8px; align-items:center; pointer-events:none; }
+  .bar > * { pointer-events:auto; }
+  #topbar { top:0; flex-wrap:wrap; }
+  #topbar .spacer { flex:1; }
+  #q { order:10; flex-basis:100%; }   /* its own row: room to type on a phone */
+  #bottom { bottom:0; flex-direction:column; align-items:stretch; }
+  a, button, input { font:inherit; }
+  a.nav { color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+          text-decoration:none; white-space:nowrap; }
+  input { flex:1; min-width:0; background:var(--panel); color:var(--fg); border:1px solid var(--dim); border-radius:8px; padding:8px 10px; }
+  button { background:var(--panel); color:var(--fg); border:1px solid var(--fg); border-radius:8px; padding:10px 8px;
+           font-weight:600; cursor:pointer; }
+  button:active, button.on { background:var(--line); }
+  button.quiet { border-color:var(--dim); color:var(--dim); font-weight:400; }
+  button.danger { border-color:var(--stop); color:var(--stop); }
+  button:disabled { opacity:.4; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  #sel { display:none; }
+  #sel .name { font-weight:600; color:var(--hi); }
+  #site, #fovs, #credits { color:var(--dim); font-size:12px; }
+  #sel .info, #scope { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
+  .buttons { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:6px; }
+  #state { font-size:13px; cursor:pointer; }
+  #state b { color:var(--hi); }
+  .err { color:var(--hi); }
+  #missing { position:fixed; inset:110px 12px auto; display:none; }
+  #missing code { color:var(--hi); }
+</style>
+<link rel="stylesheet" href="/joystick.css">
+</head>
+<body class="night">
+<script>   // before anything is drawn, so a night-mode page never flashes bright
+  try { if (localStorage.getItem('bs.skymode') === 'normal') document.body.classList.remove('night'); } catch (e) {}
+</script>
+<canvas id="stel"></canvas>
+
+<div class="bar" id="topbar">
+  <a class="nav" id="back" href="/#control">◀ Control</a>
+  <a class="nav" href="/config" title="Settings: eyepieces, field circles, mount…">⚙</a>
+  <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">
+  <button id="night" class="quiet" title="Switch between normal and red night-vision view">Night</button>
+  <button id="images" class="quiet" title="Sky photos and the Milky Way on or off">🖼</button>
+  <button id="motion" class="quiet" title="Point the phone at the sky" hidden>Motion</button>
+</div>
+
+<div class="panel" id="missing">
+  <b>The planetarium isn't installed on this box.</b>
+  <p>Download <code>planetarium.tar.gz</code> from a BorkedSight release on GitHub, copy it to
+    the box, and there run <code>TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh</code>
+    in the BorkedSight directory. Then reload this page. See "Planetarium" in README.md.</p>
+</div>
+
+<div class="bar" id="bottom">
+  <div class="panel" id="sel">
+    <div class="name" id="selname"></div>
+    <div class="info" id="selinfo"></div>
+    <div class="buttons">
+      <button id="goto">GoTo</button>
+      <button id="sync">Sync</button>
+      <button id="calib">Calibrate</button>
+      <button id="clear" class="quiet">✕</button>
+    </div>
+  </div>
+  <div class="panel">
+    <div id="state" role="link" tabindex="0" title="Show the log">connecting…</div>
+    <div id="scope"></div>
+    <div id="site" class="info"></div>
+    <div id="fovs" class="info"></div>
+    <div id="credits" class="info"></div>
+    <div class="buttons">
+      <button id="follow" class="quiet">Scope</button>
+      <button id="center" class="quiet">Center</button>
+      <button id="solve" class="quiet">Solve</button>
+      <button id="abort" class="danger" onclick="stopMount()">Stop</button>
+    </div>
+  </div>
+</div>
+
+<!-- The pop-up joystick (joystick.js); it sits above the bottom panels. -->
+<div id="joy" hidden>
+  <div role="dialog" aria-label="Joystick">
+    <h2>Move <button id="joyclose" class="quiet" onclick="toggleJoy(false)">Close</button></h2>
+    <div id="pad">
+      <span class="lbl" id="lblU">N</span><span class="lbl" id="lblD">S</span>
+      <span class="lbl" id="lblL">E</span><span class="lbl" id="lblR">W</span>
+      <div id="knob"></div>
+    </div>
+    <div id="jogstate" class="detail"></div>
+    <div class="row focusrow">
+      <label for="top">Top speed</label>
+      <select id="top"></select>
+    </div>
+    <div class="checks">
+      <label><input type="checkbox" id="flipns"> Flip N/S</label>
+      <label><input type="checkbox" id="flipew"> Flip E/W</label>
+    </div>
+    <p class="hint">Put your thumb anywhere on the pad and drag: further = faster. Let go to stop.
+      Flip the directions to match what you see in the eyepiece.</p>
+  </div>
+</div>
+
+<button id="joybtn" aria-label="Joystick" aria-controls="joy" aria-expanded="false" onclick="toggleJoy()">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>
+  </svg>
+</button>
+
+<script src="/joystick.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const D2R = Math.PI / 180, R2D = 180 / Math.PI;
+let stel = null, info = null, status = null, overlay = null, overlayKey = '', follow = false;
+
+// ------------------------------------------------------------------ server
+async function api(name, body) {
+  try {
+    const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
+    const j = await r.json();
+    if (!j.ok && j.error) alert(j.error);
+    return j;
+  } catch (e) { alert('Request failed: ' + e); return { ok: false }; }
+  finally { poll(true); }
+}
+
+let pollTimer = null;
+async function poll(once) {
+  clearTimeout(pollTimer);
+  try {
+    status = await (await fetch('/api/status')).json();
+    showStatus();
+  } catch (e) { $('state').innerHTML = '<span class="err">offline</span>'; }
+  pollTimer = setTimeout(poll, 1500);
+}
+
+function showStatus() {
+  const s = status;
+  fillRates(s.slew_rates || []);
+  $('state').innerHTML = `<b>${esc(s.state)}${s.busy ? ' …' : ''}</b> ${esc(s.detail || '')}`;
+  $('scope').textContent = s.position_unset ? 'mount reports no position: align it, or Solve'
+    : s.pointing ? `Scope ${s.pointing.ra_str} ${s.pointing.dec_str}` + (s.parked ? ' (parked)' : '') : 'mount not connected';
+  if (stel) {
+    setSite();
+    drawOverlay();
+    if (follow && s.pointing_j2000) lookAtRaDec(s.pointing_j2000[0] * 15, s.pointing_j2000[1], 0.5);
+  }
+}
+
+// Stop: end a joystick drag first (another finger may still be on the pad), so its heartbeat
+// can't start the mount again after the abort.
+function stopMount() {
+  jogEnd();
+  api('abort');
+}
+
+// The joystick and its round button sit just above the bottom panels, whose height changes
+// with what's selected.
+new ResizeObserver(() => document.documentElement.style.setProperty('--barh', $('bottom').offsetHeight + 'px'))
+  .observe($('bottom'));
+
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ------------------------------------------------------------------ engine
+async function start() {
+  info = await (await fetch('/api/sky')).json();
+  // The circles around the scope's cross, largest first (the engine can't label them).
+  const circles = (info.circles || []).slice().sort((x, y) => y.diameter_arcmin - x.diameter_arcmin);
+  $('fovs').textContent = circles.length
+    ? 'Circles, outside in: ' + circles.map(c => `${c.label} ${Math.round(c.diameter_arcmin)}′`).join(' · ')
+    : 'No eyepieces set: add them under ⚙ Main scope';
+  poll();
+  if (!info.engine) { $('missing').style.display = 'block'; return; }
+  const s = document.createElement('script');
+  s.src = '/sky/stellarium-web-engine.js';
+  s.onload = () => StelWebEngine({
+    wasmFile: location.origin + '/sky/stellarium-web-engine.wasm',
+    canvas: $('stel'),
+    translateFn: (domain, str) => str,
+    onReady: ready,
+  });
+  s.onerror = () => { $('missing').style.display = 'block'; };
+  document.head.appendChild(s);
+}
+
+function ready(engine) {
+  stel = engine;
+  // The engine needs absolute URLs. Everything comes from this box: no internet out here.
+  const base = location.origin + '/sky/skydata/';
+  const core = stel.core;
+  core.stars.addDataSource({ url: base + 'stars' });
+  core.skycultures.addDataSource({ url: base + 'skycultures/western', key: 'western' });
+  core.dsos.addDataSource({ url: base + 'dso' });
+  core.landscapes.addDataSource({ url: base + 'landscapes/guereins', key: 'guereins' });
+  core.milkyway.addDataSource({ url: base + 'surveys/milkyway' });
+  // Colour sky photos (DSS), faded in by the engine as you zoom: the box's copy, or online.
+  if (info.dss) {
+    core.dss.addDataSource({ url: info.dss.startsWith('/') ? location.origin + info.dss : info.dss });
+    $('credits').textContent = 'Sky photos: Digitized Sky Survey, STScI/NASA, colored by CDS'
+      + (info.dss.startsWith('/') ? '' : ' (online)');
+  }
+  showImages();
+  core.minor_planets.addDataSource({ url: base + 'mpcorb.dat', key: 'mpc_asteroids' });
+  core.planets.addDataSource({ url: base + 'surveys/sso/moon', key: 'moon' });
+  core.planets.addDataSource({ url: base + 'surveys/sso/sun', key: 'sun' });
+  core.planets.addDataSource({ url: base + 'surveys/sso/moon', key: 'default' });
+  core.comets.addDataSource({ url: base + 'CometEls.txt', key: 'mpc_comets' });
+  stel.setFont('regular', location.origin + '/sky/fonts/Roboto-Regular.ttf', 1.38).catch(() => {});
+  stel.setFont('bold', location.origin + '/sky/fonts/Roboto-Bold.ttf', 1.38).catch(() => {});
+
+  core.constellations.lines_visible = true;
+  core.constellations.labels_visible = true;
+  core.constellations.show_only_pointed = false;
+  core.atmosphere.visible = false;      // the sky is dark when you're using this
+  core.landscapes.fog_visible = false;
+  stel.observer.utc = stel.date2MJD(Date.now());
+  setInterval(() => { stel.observer.utc = stel.date2MJD(Date.now()); }, 10000);
+
+  overlay = stel.createLayer({ id: 'borkedsight', z: 60, visible: true });
+  stel.change((obj, attr) => { if (attr === 'selection') showSelection(); });
+  if (status) showStatus();
+  preloadCatalogue();
+}
+
+// The engine only finds an object by name once the patch of sky it's in has been loaded,
+// so searching for M42 while looking north failed. Zooming all the way out for a moment
+// (about 0.3 s, with the sky hidden) loads the whole deep-sky catalogue.
+let preloading = null;
+function preloadCatalogue() {
+  if (preloading) return preloading;
+  const canvas = $('stel'), fov = stel.core.fov;
+  canvas.style.opacity = 0;
+  stel.core.fov = 2 * Math.PI;
+  preloading = new Promise(done => {
+    const t0 = Date.now();
+    const check = () => {
+      if ((stel.getObj('M 42') && stel.getObj('M 83') && stel.getObj('M 13')) || Date.now() - t0 > 4000) {
+        stel.core.fov = fov;
+        canvas.style.opacity = '';
+        done();
+      } else setTimeout(check, 100);
+    };
+    setTimeout(check, 100);
+  });
+  return preloading;
+}
+
+// Where the sky is seen from: this phone's location if the browser gives it (it only does
+// on https pages, after asking), else the mount's site (or standalone.site).
+// The last fix is remembered for an hour, so a reload has it at once; an older one may be
+// from somewhere else (and the GoTo checks go by it), so then it waits for a new fix and
+// uses the mount's site meanwhile.
+const SITE_KEEP_MS = 3600000;
+let deviceSite = null, siteKey = '';
+try {
+  const kept = JSON.parse(localStorage.getItem('bs.site') || 'null');
+  if (kept && kept.site && Date.now() - kept.t < SITE_KEEP_MS) deviceSite = kept.site;
+} catch (e) {}
+
+// The box and the mount get this phone's clock, and its location when it has a fresh one
+// (not the remembered one: that may be from somewhere else), as a star-chart app gives them
+// (standalone.app_site_time). The box has no clock battery, so away from the internet its
+// clock is wrong after a power-up until then. It takes only what it needs.
+function sendSiteTime(site) {
+  const body = { utc_ms: Date.now(), utc_offset_h: -new Date().getTimezoneOffset() / 60 };
+  if (site) { body.lat = site[0]; body.lon = site[1]; }
+  fetch('/api/site-time', { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
+}
+sendSiteTime(null);
+
+function watchLocation() {
+  if (!window.isSecureContext || !navigator.geolocation) return;
+  const got = p => {
+    deviceSite = [p.coords.latitude, p.coords.longitude, p.coords.altitude || 0];
+    try { localStorage.setItem('bs.site', JSON.stringify({ site: deviceSite, t: Date.now() })); } catch (e) {}
+    sendSiteTime(deviceSite);
+    if (stel && status) setSite();
+  };
+  // Low accuracy is plenty for a sky chart, and quick; check again now and then.
+  navigator.geolocation.getCurrentPosition(got, () => {}, { enableHighAccuracy: false, maximumAge: 600000, timeout: 60000 });
+  setTimeout(watchLocation, 600000);
+}
+watchLocation();
+
+function setSite() {
+  let site = null, from = '';
+  if (deviceSite) { site = deviceSite; from = 'this phone'; }
+  else if (status.site) { site = status.site; from = 'the mount'; }
+  $('site').textContent = site
+    ? `Site: ${from}, ${site[0].toFixed(2)}° ${site[1].toFixed(2)}°`
+    : 'Site unknown: the horizon is wrong. ' + (window.isSecureContext
+      ? 'Allow this page to use your location.' : 'Open the https page to use this phone\'s location.');
+  if (!site || site.join() === siteKey) return;
+  siteKey = site.join();
+  stel.observer.latitude = site[0] * D2R;
+  stel.observer.longitude = site[1] * D2R;
+  if (site[2]) stel.observer.elevation = site[2];
+}
+
+// Altitude (degrees) of a JNow RA (hours) / Dec (degrees) for the chart's observer and time.
+// It's the chart's site, not the mount's, so it also works when the driver has no site.
+function altitudeOf(raH, decDeg) {
+  const jd = stel.observer.utc + 2400000.5;
+  const lst = 280.46061837 + 360.98564736629 * (jd - 2451545) + stel.observer.longitude * R2D;
+  const ha = (lst - raH * 15) * D2R, lat = stel.observer.latitude, dec = decDeg * D2R;
+  return Math.asin(Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha)) * R2D;
+}
+
+// RA/Dec (degrees, ICRF/J2000) <-> the engine's unit vectors.
+const radecVec = (ra, dec) => stel.s2c(ra * D2R, dec * D2R).concat([0]);
+
+function lookAtRaDec(raDeg, decDeg, duration) {
+  const v = stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', radecVec(raDeg, decDeg));
+  stel.core.lock = 0;     // a search locks the view on its object, and the engine then ignores lookAt
+  stel.lookAt(v, duration);
+}
+
+// ------------------------------------------------------------------ selection
+function selected() {
+  const obj = stel && stel.core.selection;
+  if (!obj) return null;
+  const icrf = obj.getInfo('radec');
+  if (!icrf) return null;
+  const jnow = stel.c2s(stel.convertFrame(stel.observer, 'ICRF', 'JNOW', icrf));
+  const azalt = stel.c2s(stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', icrf));
+  const names = obj.designations ? obj.designations() : [];
+  return {
+    obj,
+    name: names.length ? stel.designationCleanup(names[0], 0) : 'selection',
+    ra_h: stel.anp(jnow[0]) * R2D / 15, dec: stel.anpm(jnow[1]) * R2D,   // JNow, for the mount
+    alt: stel.anpm(azalt[1]) * R2D,
+  };
+}
+
+function showSelection() {
+  const t = selected();
+  $('sel').style.display = t ? 'block' : 'none';
+  if (!t) return;
+  $('selname').textContent = t.name;
+  $('selinfo').textContent = `RA ${fmt(t.ra_h, 'h')}  Dec ${fmt(t.dec, '°')}  alt ${t.alt.toFixed(1)}° (JNow)`;
+}
+
+function fmt(v, unit) {
+  const sign = v < 0 ? '-' : '';
+  let a = Math.abs(v), d = Math.floor(a), m = Math.floor((a - d) * 60), s = Math.round(((a - d) * 60 - m) * 60);
+  if (s === 60) { s = 0; m += 1; } if (m === 60) { m = 0; d += 1; }
+  return `${sign}${d}${unit}${String(m).padStart(2, '0')}′${String(s).padStart(2, '0')}″`;
+}
+
+// The Sun, so a daytime or near-Sun slew is never one tap away (BorkedSight itself doesn't
+// avoid the Sun).
+function sunCheck(t) {
+  const sun = stel.getObj('NAME Sun');
+  if (!sun) return null;
+  const icrf = sun.getInfo('radec');
+  const alt = stel.anpm(stel.c2s(stel.convertFrame(stel.observer, 'ICRF', 'OBSERVED', icrf))[1]) * R2D;
+  if (alt > -6) return `The Sun is up (altitude ${alt.toFixed(0)}°). No slews in daylight.`;
+  return null;
+}
+
+function targetArgs(t) {
+  return { ra: t.ra_h.toFixed(6), dec: t.dec.toFixed(5), epoch: 'jnow', label: t.name };
+}
+
+$('goto').onclick = () => {
+  const t = selected();
+  if (!t) return;
+  // Without a site the engine is at its default place on Earth, so the Sun and horizon
+  // checks below would be about somewhere else.
+  if (!siteKey) { alert('No GoTo until the site is known: ' + $('site').textContent); return; }
+  const sun = sunCheck(t);
+  if (sun) { alert(sun); return; }
+  if (info.min_altitude_deg != null && t.alt < info.min_altitude_deg) {
+    alert(`${t.name} is at altitude ${t.alt.toFixed(1)}°, below the horizon limit.`); return;
+  }
+  if (confirm(`Slew to ${t.name}? Make sure the scope can swing freely.`)) api('goto', targetArgs(t));
+};
+$('sync').onclick = () => {
+  const t = selected();
+  if (t && confirm(`Is ${t.name} centered in the main scope? Sync tells BorkedSight it is.`))
+    api('sync', targetArgs(t));
+};
+$('calib').onclick = () => {
+  const t = selected();
+  if (t && confirm(`Calibrate the guide scope on ${t.name}? It must be centered in the main scope.`))
+    api('calibrate', targetArgs(t));
+};
+// Back to the control page, on the tab it was left on if that's where this page was opened
+// from (its tabs are in the address: /#goto, /#log ...).
+$('back').onclick = e => {
+  try {
+    const from = new URL(document.referrer);
+    if (from.origin === location.origin && from.pathname === '/' && history.length > 1) {
+      e.preventDefault();
+      history.back();
+    }
+  } catch (err) {}
+};
+const openLog = () => { location.href = '/#log'; };
+$('state').onclick = openLog;
+$('state').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLog(); } };
+$('clear').onclick = () => { if (stel) stel.core.selection = 0; };
+// Centering makes correction slews, so it gets GoTo's checks and a question too (the target
+// may be left from another night).
+$('center').onclick = () => {
+  if (!siteKey) { alert('No centering until the site is known: ' + $('site').textContent); return; }
+  const sun = sunCheck();
+  if (sun) { alert(sun); return; }
+  const t = status && status.target;
+  if (!t) { alert('Nothing to center on: GoTo a target first.'); return; }
+  const alt = altitudeOf(t.ra, t.dec);
+  if (info.min_altitude_deg != null && alt < info.min_altitude_deg) {
+    alert(`${t.label || 'The target'} is at altitude ${alt.toFixed(1)}°, below the horizon limit.`); return;
+  }
+  if (confirm(`Center ${t.label || 'the target'} (${t.ra_str} ${t.dec_str})? The mount makes ` +
+              'correction slews: make sure the scope can swing freely.')) api('center');
+};
+$('solve').onclick = () => api('solve');
+$('follow').onclick = () => {
+  follow = !follow;
+  $('follow').classList.toggle('on', follow);
+  if (follow) motionOff();
+  if (follow && status) showStatus();
+};
+function showMode() {
+  const night = document.body.classList.contains('night');
+  $('night').textContent = night ? '🌙' : '☀';
+  $('night').title = (night ? 'Night vision' : 'Normal view') + ': tap to switch';
+  $('night').setAttribute('aria-pressed', String(night));
+  overlayKey = '';                      // redraw the scope overlay in this mode's colours
+  if (stel && status) drawOverlay();
+}
+$('night').onclick = () => {
+  const night = document.body.classList.toggle('night');
+  try { localStorage.setItem('bs.skymode', night ? 'night' : 'normal'); } catch (e) {}
+  showMode();
+};
+showMode();
+
+// Background images: the sky photos and the Milky Way. On by default; each phone remembers.
+let images = true;
+try { images = localStorage.getItem('bs.skyimages') !== 'off'; } catch (e) {}
+function showImages() {
+  $('images').style.opacity = images ? '' : '.45';
+  $('images').title = 'Sky photos and Milky Way: ' + (images ? 'on' : 'off') + ' (tap to switch)';
+  $('images').setAttribute('aria-pressed', String(images));
+  $('images').classList.toggle('on', images);
+  if (!stel) return;
+  stel.core.dss.visible = images && !!info.dss;
+  stel.core.milkyway.visible = images;
+}
+$('images').onclick = () => {
+  images = !images;
+  try { localStorage.setItem('bs.skyimages', images ? 'on' : 'off'); } catch (e) {}
+  showImages();
+};
+showImages();
+
+// ------------------------------------------------------------------ search
+// The engine finds anything it has loaded by its designation: "NAME Vega", "M 31",
+// "NGC 7000", "HIP 91262", "NAME Jupiter". No internet search service is used.
+function search(q) {
+  q = q.trim();
+  if (!q || !stel) return null;
+  const spaced = q.replace(/^([A-Za-z]+)\s*(\d)/, '$1 $2');     // M31 -> M 31
+  const tries = ['NAME ' + q, spaced, spaced.toUpperCase(), 'NAME ' + q[0].toUpperCase() + q.slice(1).toLowerCase()];
+  for (const t of tries) {
+    const o = stel.getObj(t);
+    if (o) return o;
+  }
+  return null;
+}
+$('q').addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || !stel) return;
+  await preloadCatalogue();
+  const o = search($('q').value);
+  if (!o) { alert(`"${$('q').value}" not found`); return; }
+  $('q').blur();
+  follow = false; $('follow').classList.remove('on');
+  motionOff();
+  stel.core.selection = o;
+  stel.pointAndLock(o, 1.0);
+});
+
+// ------------------------------------------------------------------ scope overlay
+// Drawn in RA/Dec (J2000) as GeoJSON: a cross where the main scope points, its field
+// circles, the guide camera's frame, and the target.
+function deproject(ra0, dec0, east, north) {   // tangent-plane arcmin offsets -> RA/Dec degrees
+  const xi = east / 60 * D2R, eta = north / 60 * D2R, a0 = ra0 * D2R, d0 = dec0 * D2R;
+  const den = Math.cos(d0) - eta * Math.sin(d0);
+  const ra = a0 + Math.atan2(xi, den);
+  const dec = Math.atan2(Math.sin(d0) + eta * Math.cos(d0), Math.hypot(xi, den));
+  return [((ra * R2D) % 360 + 360) % 360, dec * R2D];
+}
+const feature = (geometry, color, width) => ({ type: 'Feature', geometry,
+  properties: { stroke: color, 'stroke-width': width || 1.5, 'stroke-opacity': 1, 'fill-opacity': 0 } });
+
+// Scope overlay colours. In night mode the canvas filter turns everything red anyway, so the
+// guide box differs by brightness; in normal mode by colour.
+const overlayColours = () => document.body.classList.contains('night')
+  ? { scope: '#ff3030', guide: '#a04000' } : { scope: '#ff4d4d', guide: '#4dc3ff' };
+
+function drawOverlay() {
+  if (!overlay) return;
+  const col = overlayColours();
+  const s = status, feats = [];
+  const p = s.pointing_j2000 && !s.position_unset ? [s.pointing_j2000[0] * 15, s.pointing_j2000[1]] : null;
+  if (p) {
+    // From the settings: each eyepiece's true field (main scope focal length + eyepieces),
+    // extra circles, and the cross's size (main_scope.*, planetarium.*).
+    const circles = info.circles || [];
+    const arm = (info.crosshair_arcmin || 30) / 2;
+    for (const [e, n] of [[1, 0], [0, 1]])
+      feats.push(feature({ type: 'LineString', coordinates: [deproject(...p, -arm * e, -arm * n), deproject(...p, arm * e, arm * n)] }, col.scope));
+    for (const c of circles) {
+      const r = c.diameter_arcmin / 2, ring = [];
+      for (let i = 0; i <= 64; i++) {
+        const a = i / 64 * 2 * Math.PI;
+        ring.push(deproject(...p, r * Math.cos(a), r * Math.sin(a)));
+      }
+      feats.push(feature({ type: 'LineString', coordinates: ring }, col.scope));
+    }
+    if (info.guide_fov && s.guide_frame) {
+      const ring = s.guide_frame.map(([e, n]) => deproject(...p, e, n));
+      feats.push(feature({ type: 'LineString', coordinates: ring.concat([ring[0]]) }, col.guide, 1));
+    }
+  }
+  const key = JSON.stringify(feats);
+  if (key === overlayKey) return;
+  overlayKey = key;
+  // add() made the object and the layer holds it too: remove() lets go of the layer's
+  // hold only, destroy() of ours (else every redraw leaks one).
+  if (overlay.bs) { overlay.remove(overlay.bs); overlay.bs.destroy(); }
+  overlay.bs = feats.length ? overlay.add('geojson', { data: { type: 'FeatureCollection', features: feats } }) : null;
+}
+
+// ------------------------------------------------------------------ motion
+// Point the phone at the sky to look around. Browsers only offer the compass and tilt to
+// secure (https) pages; over plain http the button offers to reopen this page over https
+// (BorkedSight's self-signed certificate: the phone warns the first time, that's expected).
+const motionOk = window.isSecureContext && 'DeviceOrientationEvent' in window;
+$('motion').hidden = !('DeviceOrientationEvent' in window || 'ontouchstart' in window);
+let motion = false;
+let motionWant = null, motionView = null, motionLast = 0, motionFrame = 0, compassOffset = null;
+const wrap180 = d => ((d % 360) + 540) % 360 - 180;
+// Scope and a search point the view themselves: Motion would take it straight back.
+function motionOff() { motion = false; $('motion').classList.remove('on'); }
+
+// Where the back of the phone points: [azimuth, altitude] in degrees, from all three angles,
+// so it's right however the phone is held (tilted sideways, landscape), and steady when it's
+// held up at the sky, where alpha on its own jumps. It's minus the third column of the
+// phone's rotation Rz(alpha) Rx(beta) Ry(gamma), in east, north, up.
+function backAzAlt(e) {
+  const a = e.alpha * D2R, b = e.beta * D2R, g = e.gamma * D2R;
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+  const east = -(ca * sg + sa * sb * cg), north = -(sa * sg - ca * sb * cg), up = -(cb * cg);
+  return [Math.atan2(east, north) * R2D, Math.asin(Math.max(-1, Math.min(1, up))) * R2D];
+}
+
+function onOrient(e) {
+  if (!stel || !motion || e.alpha == null || e.beta == null || e.gamma == null) return;
+  let [az, alt] = backAzAlt(e);
+  if (e.webkitCompassHeading != null) {
+    // iPhone: alpha comes from the gyro, quick but with no fixed north; the compass heading
+    // is true to north but slow. Move with the gyro, and let the compass slowly set north.
+    // A negative heading means no compass reading (Apple): keep the north we have.
+    if (e.webkitCompassHeading >= 0) {
+      const want = wrap180(e.webkitCompassHeading - az);
+      compassOffset = compassOffset == null ? want : wrap180(compassOffset + 0.02 * wrap180(want - compassOffset));
+    }
+    if (compassOffset == null) return;
+    az += compassOffset;
+  } else if (!e.absolute) return;
+  const A = az * D2R, h = alt * D2R;
+  motionWant = [Math.cos(h) * Math.cos(A), Math.cos(h) * Math.sin(A), Math.sin(h)];   // OBSERVED: x north, y east, z up
+}
+
+// Once per screen refresh, move the view towards where the phone points, and set it at once
+// (lookAt with no animation: an animation restarted at every sensor reading never catches
+// up). A turn is followed at once; small shakes, small against the field of view, are smoothed.
+function motionStep(t) {
+  motionFrame = motion ? requestAnimationFrame(motionStep) : 0;
+  if (!motion || !stel || !motionWant) return;
+  const dt = motionLast ? Math.min((t - motionLast) / 1000, 0.1) : 0;
+  motionLast = t;
+  if (!motionView || !dt) motionView = motionWant.slice();
+  else {
+    const dot = motionView[0] * motionWant[0] + motionView[1] * motionWant[1] + motionView[2] * motionWant[2];
+    const gap = Math.acos(Math.max(-1, Math.min(1, dot)));
+    const near = Math.min(1, gap / (stel.core.fov / 20));    // 1: a real turn, 0: a shake
+    const k = 1 - Math.exp(-dt / (0.15 - 0.12 * near));     // 30 ms when turning, 150 ms when still
+    for (let i = 0; i < 3; i++) motionView[i] += k * (motionWant[i] - motionView[i]);
+    const n = Math.hypot(...motionView);
+    for (let i = 0; i < 3; i++) motionView[i] /= n;
+  }
+  stel.lookAt(motionView, 0);
+}
+function httpsUrl() {
+  const port = status && status.web && status.web.https;    // the port it's listening on
+  if (!port) return null;
+  return `https://${location.hostname}${port === 443 ? '' : ':' + port}${location.pathname}`;
+}
+$('motion').onclick = async () => {
+  if (!motionOk) {
+    const url = httpsUrl();
+    if (!url) { alert('Motion needs HTTPS, and HTTPS is off on this box (web.https_port in Settings).'); return; }
+    if (confirm('Phones only allow motion control on secure pages. Open the https page? ' +
+                'The phone will warn about BorkedSight\'s own certificate: choose to continue (Advanced, then Proceed / Visit website).'))
+      location.href = url;
+    return;
+  }
+  motion = !motion;
+  $('motion').classList.toggle('on', motion);
+  if (motion && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try { if (await DeviceOrientationEvent.requestPermission() !== 'granted') motion = false; }
+    catch (e) { motion = false; }
+  }
+  if (motion) {
+    follow = false; $('follow').classList.remove('on');
+    motionWant = motionView = compassOffset = null; motionLast = 0;
+    if (!motionFrame) motionFrame = requestAnimationFrame(motionStep);
+  }
+  $('motion').classList.toggle('on', motion);
+};
+window.addEventListener('deviceorientationabsolute', onOrient);
+// iPhones, and browsers (Firefox) whose plain event is already true to north; Chrome's plain
+// event isn't (absolute false): it sends deviceorientationabsolute for that.
+window.addEventListener('deviceorientation', e => { if (e.webkitCompassHeading != null || e.absolute) onOrient(e); });
+
+function resize() {
+  const c = $('stel'), r = window.devicePixelRatio || 1;
+  c.width = Math.round(c.clientWidth * r); c.height = Math.round(c.clientHeight * r);
+}
+window.addEventListener('resize', resize);
+resize();
+start();
+</script>
+</body>
+</html>

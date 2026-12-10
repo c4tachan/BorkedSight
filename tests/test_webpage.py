@@ -1,4 +1,5 @@
-"""The control page's layout: tabs, the bottom status line and the pop-up joystick.
+"""The pages' layout: the control page's tabs and bottom status line, the sky page, and the
+pop-up joystick both of them have.
 
 There's no browser in the tests, so this checks the page's structure: every element the
 script looks up exists, every tab has its panel, and the controls meant to be always
@@ -9,7 +10,9 @@ import re
 import unittest
 from html.parser import HTMLParser
 
-from borkedsight.web import PAGE
+from borkedsight.web import PAGE, SHARED_FILES, SKY_PAGE
+
+JOYSTICK = PAGE.with_name("joystick.js")
 
 
 class _Elements(HTMLParser):
@@ -22,11 +25,14 @@ class _Elements(HTMLParser):
         super().__init__()
         self.stack: list[tuple[str, str | None]] = []
         self.by_id: dict[str, dict] = {}
+        self.duplicate_ids: list[str] = []
         self.tab_buttons: list[str] = []
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if a.get("id"):
+            if a["id"] in self.by_id:
+                self.duplicate_ids.append(a["id"])
             self.by_id[a["id"]] = {"attrs": a, "parents": [i for _, i in self.stack if i]}
         if "data-tab" in a:
             self.tab_buttons.append(a["data-tab"])
@@ -37,6 +43,17 @@ class _Elements(HTMLParser):
         while self.stack:
             if self.stack.pop()[0] == tag:
                 break
+
+
+def _parse(path):
+    html = path.read_text(encoding="utf-8")
+    page = _Elements()
+    page.feed(html)
+    return html, page
+
+
+def _function(script, name):
+    return re.search(r"function %s\([^)]*\) \{(.*?)\n\}" % name, script, re.S).group(1)
 
 
 class ControlPageTest(unittest.TestCase):
@@ -69,15 +86,12 @@ class ControlPageTest(unittest.TestCase):
         self.assertEqual(self.page.by_id["barstop"]["attrs"]["onclick"], "stopMount()")
 
     def _function(self, name):
-        return re.search(r"function %s\([^)]*\) \{(.*?)\n\}" % name, self.script, re.S).group(1)
+        return _function(self.script, name)
 
-    def test_closing_the_joystick_stops_a_move(self):
-        self.assertIn("jogEnd()", self._function("toggleJoy"))
-
-    def test_joystick_panel_moves_keyboard_focus(self):
-        body = self._function("toggleJoy")
-        self.assertIn("$('joyclose').focus(", body)
-        self.assertIn("$('joybtn').focus(", body)
+    def test_loads_the_joystick_before_its_own_script(self):
+        self.assertLess(self.html.index('<script src="/joystick.js"></script>'), self.html.index("<script>"))
+        self.assertIn('<link rel="stylesheet" href="/joystick.css">', self.html)
+        self.assertIn("fillRates(s.slew_rates || [])", self.script)
 
     def test_stop_buttons_end_a_joystick_drag_before_aborting(self):
         # With a finger still on the pad, the drag's heartbeat would start the mount again.
@@ -139,3 +153,139 @@ class ControlPageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JoystickTest(unittest.TestCase):
+    """joystick.js, which the control page and the sky page share."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = JOYSTICK.read_text(encoding="utf-8")
+
+    def test_both_pages_have_every_element_it_uses(self):
+        used = set(re.findall(r"J\('([\w-]+)'\)", self.script))
+        self.assertIn("pad", used)
+        for path in (PAGE, SKY_PAGE):
+            _, page = _parse(path)
+            self.assertEqual(sorted(used - set(page.by_id)), [], path.name)
+
+    def test_ids_are_unique_on_every_page(self):
+        # getElementById finds only the first: the sky page's top bar was once id "top", the
+        # joystick's speed list too, so the joystick filled the top bar with slew rate names.
+        for path in (PAGE, SKY_PAGE, PAGE.with_name("config.html")):
+            _, page = _parse(path)
+            self.assertEqual(page.duplicate_ids, [], path.name)
+
+    def test_it_is_served(self):
+        self.assertEqual(sorted(SHARED_FILES), ["/joystick.css", "/joystick.js"])
+        for name in SHARED_FILES:
+            self.assertTrue(PAGE.with_name(name[1:]).is_file(), name)
+
+    def test_closing_the_joystick_stops_a_move(self):
+        self.assertIn("jogEnd()", _function(self.script, "toggleJoy"))
+
+    def test_joystick_panel_moves_keyboard_focus(self):
+        body = _function(self.script, "toggleJoy")
+        self.assertIn("J('joyclose').focus(", body)
+        self.assertIn("J('joybtn').focus(", body)
+
+    def test_it_never_aborts_on_its_own(self):
+        # Each page's Stop does that, after jogEnd(); the joystick only ever sends joystick moves.
+        self.assertEqual(re.findall(r"fetch\('([^']+)'", self.script), ["/api/joystick"])
+
+
+class SkyPageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html, cls.page = _parse(SKY_PAGE)
+        cls.script = cls.html.split("<script>\n'use strict';", 1)[1]
+
+    def test_every_id_the_script_uses_exists(self):
+        used = set(re.findall(r"\$\('([\w-]+)'\)", self.script))
+        self.assertEqual(sorted(used - set(self.page.by_id)), [])
+
+    def test_loads_the_joystick_before_its_own_script(self):
+        self.assertLess(self.html.index('<script src="/joystick.js"></script>'),
+                        self.html.index("<script>\n'use strict';"))
+        self.assertIn('<link rel="stylesheet" href="/joystick.css">', self.html)
+        self.assertIn("fillRates(s.slew_rates || [])", _function(self.script, "showStatus"))
+
+    def test_joystick_is_not_inside_the_bottom_panels(self):
+        for el in ("joy", "joybtn"):
+            self.assertNotIn("bottom", self.page.by_id[el]["parents"], el)
+
+    def test_stop_ends_a_joystick_drag_before_aborting(self):
+        self.assertEqual(self.page.by_id["abort"]["attrs"].get("onclick"), "stopMount()")
+        body = _function(self.script, "stopMount")
+        self.assertLess(body.index("jogEnd()"), body.index("api('abort')"))
+        self.assertNotIn("api('abort')", self.script.replace(body, ""))
+
+    def test_motion_sets_the_view_once_per_frame_without_an_animation(self):
+        # An animated lookAt restarted at every sensor reading (~60 a second) never caught up.
+        self.assertNotIn("lookAt", _function(self.script, "onOrient"))
+        step = _function(self.script, "motionStep")
+        self.assertIn("stel.lookAt(motionView, 0)", step)
+        self.assertIn("requestAnimationFrame(motionStep)", step)
+        # All three angles: alpha alone jumps when the phone is held up at the sky.
+        self.assertIn("e.gamma", _function(self.script, "backAzAlt"))
+        # The iPhone's compass correction stays within +-180 however often it crosses south.
+        self.assertIn("compassOffset = compassOffset == null ? want : wrap180(", _function(self.script, "onOrient"))
+
+    def test_goto_needs_a_site_before_its_sun_check(self):
+        # Without one the engine is at its default place on Earth: the checks would be for there.
+        goto = self.script.split("$('goto').onclick = () => {", 1)[1].split("\n};", 1)[0]
+        self.assertLess(goto.index("if (!siteKey)"), goto.index("sunCheck(t)"))
+
+    def test_center_has_gotos_checks_and_asks(self):
+        # It makes correction slews, maybe for a target left from another night.
+        center = self.script.split("$('center').onclick = () => {", 1)[1].split("\n};", 1)[0]
+        self.assertLess(center.index("if (!siteKey)"), center.index("sunCheck()"))
+        self.assertLess(center.index("sunCheck()"), center.index("confirm("))
+        self.assertLess(center.index("confirm("), center.index("api('center')"))
+        self.assertIn("status.target", center)
+        # The horizon limit, with the chart's site: the mount's driver may not have one.
+        self.assertIn("altitudeOf(t.ra, t.dec)", center)
+        self.assertLess(center.index("info.min_altitude_deg"), center.index("confirm("))
+        self.assertIn("stel.observer.latitude", _function(self.script, "altitudeOf"))
+
+    def test_a_remembered_location_expires(self):
+        # One from another place would move the chart and the GoTo checks there.
+        self.assertIn("Date.now() - kept.t < SITE_KEEP_MS", self.script)
+        self.assertIn("{ site: deviceSite, t: Date.now() }", self.script)
+
+    def test_an_invalid_iphone_compass_heading_is_ignored(self):
+        body = _function(self.script, "onOrient")
+        guard = body.index("if (e.webkitCompassHeading >= 0)")
+        self.assertLess(guard, body.index("compassOffset = compassOffset == null"))
+        self.assertIn("if (compassOffset == null) return;", body)
+
+    def test_https_link_uses_the_port_the_status_gives(self):
+        # /api/status says {"web": {"http": 80, "https": 443}}: what's listening.
+        self.assertIn("status.web.https;", _function(self.script, "httpsUrl"))
+        self.assertNotIn("status.web.https_port", self.script)     # the setting's name, not a status key
+
+    def test_scope_overlay_is_freed_when_replaced(self):
+        body = _function(self.script, "drawOverlay")
+        self.assertLess(body.index("overlay.remove(overlay.bs)"), body.index("overlay.bs.destroy()"))
+
+    def test_scope_view_unlocks_a_searched_object(self):
+        # The engine ignores an animated lookAt while a search's pointAndLock holds the view.
+        body = _function(self.script, "lookAtRaDec")
+        self.assertLess(body.index("stel.core.lock = 0"), body.index("stel.lookAt("))
+
+    def test_sends_the_phones_time_and_fresh_location(self):
+        self.assertIn("fetch('/api/site-time'", _function(self.script, "sendSiteTime"))
+        self.assertIn("\nsendSiteTime(null);", self.script)              # the time, as the page opens
+        got = self.script.split("const got = p => {", 1)[1].split("};", 1)[0]
+        self.assertIn("sendSiteTime(deviceSite)", got)                # a fix just made, not the stored one
+
+    def test_scope_and_search_turn_motion_off(self):
+        # Both point the view themselves; Motion, setting it every frame, would take it back.
+        follow = self.script.split("$('follow').onclick = () => {", 1)[1].split("\n};", 1)[0]
+        self.assertIn("if (follow) motionOff();", follow)
+        search = self.script.split("$('q').addEventListener('keydown'", 1)[1].split("\n});", 1)[0]
+        self.assertLess(search.index("motionOff();"), search.index("stel.pointAndLock("))
+
+    def test_links_go_to_the_control_page_tabs(self):
+        self.assertEqual(self.page.by_id["back"]["attrs"]["href"], "/#control")
+        self.assertIn("location.href = '/#log'", self.script)

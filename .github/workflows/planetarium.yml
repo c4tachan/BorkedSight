@@ -1,0 +1,75 @@
+name: Planetarium
+
+# Builds planetarium.tar.gz: Stellarium Web Engine (compiled to WebAssembly) and its offline sky
+# data, for the web page's Sky view. Install it on a box with
+#   TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh <data_dir>/planetarium
+#
+# Manual run (Actions tab > Planetarium > Run workflow) and changes to the build script: the
+# tarball is a download on the run's page for 14 days. A version tag: it's attached to the
+# GitHub release for that tag (made by this workflow or the Raspberry Pi image's, whichever
+# finishes first).
+on:
+  workflow_dispatch:
+    inputs:
+      swe_commit:
+        description: "Stellarium Web Engine commit (blank: the one tools/install-planetarium.sh pins)"
+        required: false
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths:                 # branch pushes only when the build changed (tag pushes ignore paths)
+      - tools/install-planetarium.sh
+      - .github/workflows/planetarium.yml
+  pull_request:
+    paths:
+      - tools/install-planetarium.sh
+      - .github/workflows/planetarium.yml
+
+permissions:
+  contents: write          # attach to the release on tag pushes
+
+jobs:
+  planetarium:
+    runs-on: ubuntu-latest   # WebAssembly is the same on every machine: no need for ARM
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # Builds in the emscripten/emsdk Docker image, then installs the result into a scratch
+      # directory, which checks the tarball has everything the Sky page loads.
+      - name: Build
+        env:
+          SWE_COMMIT: ${{ inputs.swe_commit }}
+          DSS_ORDER: 0             # sky photos are downloaded where it's installed, not shipped
+        run: |
+          if [ -z "$SWE_COMMIT" ]; then unset SWE_COMMIT; fi
+          sh tools/install-planetarium.sh "$RUNNER_TEMP/planetarium"
+          sha256sum planetarium.tar.gz > planetarium.tar.gz.sha256
+          echo "Built from: $(tr '\n' ' ' < "$RUNNER_TEMP/planetarium/SOURCE")" >> "$GITHUB_STEP_SUMMARY"
+          ls -l planetarium.tar.gz >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: planetarium
+          path: |
+            planetarium.tar.gz
+            planetarium.tar.gz.sha256
+          compression-level: 0     # already gzipped
+          retention-days: 14
+
+      - name: Release (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files="planetarium.tar.gz planetarium.tar.gz.sha256"
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac     # v0.2.0-rc1: a test release
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+             || ! gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
+                  --notes "The Raspberry Pi image is still being built; it's added here when it's ready." $files; then
+            # The release exists (or the image workflow made it just now): add to it.
+            gh release upload "$GITHUB_REF_NAME" $files --clobber
+          fi

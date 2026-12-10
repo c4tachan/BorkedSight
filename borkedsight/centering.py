@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .coords import (alt_az, clamp_dec, format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
-                     norm_hours, separation_deg, wrap_hours)
+                     norm_hours, separation_deg, wrap_hours, zenith_position_angle)
 from .solver import SolveError, image_fov_deg
 from .wcs import TanWcs, read_fits_header_bytes
 
@@ -122,6 +122,8 @@ class Controller:
         self.target_label = ""
         self.offsets: dict[str, tuple[float, float]] = {}  # pier side -> (dRA h, dDec deg)
         self.last: dict | None = None
+        # pier key -> (guide frame corners around the boresight, zenith position angle then)
+        self.guide_frames: dict[str, tuple[list, float | None]] = {}
         self.frame: dict | None = None     # last guide frame (solved or not): stats for the page
         self.events: deque = deque(maxlen=200)
         self._task: asyncio.Task | None = None
@@ -238,10 +240,39 @@ class Controller:
             "boresight": self._boresight_status(),
             "boresights": {k: asdict(v) for k, v in self.boresights.items()},
             "last": self.last,
+            "pointing_j2000": list(jnow_to_j2000(*rep)) if rep else None,
+            "site": self.site(),
+            "guide_frame": self._guide_frame(rep),
             "frame": self.frame,
             "preview": self.previewer is not None,
             "events": list(self.events)[-40:],
         }
+
+    def _guide_frame(self, pointing) -> list | None:
+        """The guide camera's field around the main scope, [east, north] arcminutes per corner,
+        from the last solve on this pier side. None until there's been one on it: after a
+        meridian flip the other side's is turned half round. On an alt-az mount the camera
+        keeps its angle to the vertical, so the field turns on the sky (field rotation) by as
+        much as the zenith's direction has moved since that solve, here or after a slew."""
+        frame = self.guide_frames.get(self.pier_key())
+        if not frame:
+            return None
+        corners, up = frame
+        site = self.site()
+        if up is None or not pointing or not site or not self.mount.is_altaz():
+            return corners
+        turn = math.radians(zenith_position_angle(*pointing, *site) - up)
+        c, s = math.cos(turn), math.sin(turn)
+        return [[round(e * c + n * s, 3), round(n * c - e * s, 3)] for e, n in corners]
+
+    def site(self) -> list[float] | None:
+        """[latitude, east longitude] in degrees: the mount's, else standalone.site."""
+        site = self.mount.site()
+        if site is None:
+            fixed = self.cfg["standalone"].get("site")
+            if isinstance(fixed, dict) and "lat" in fixed and "lon" in fixed:
+                site = (float(fixed["lat"]), (float(fixed["lon"]) + 180.0) % 360.0 - 180.0)
+        return list(site) if site else None
 
     # ------------------------------------------------------------- commands
 
@@ -276,6 +307,12 @@ class Controller:
     def center(self) -> str | None:
         if not self.target:
             return "no target set"
+        # The target may have been chosen long ago and be below the horizon limit by now,
+        # and centering makes correction slews to it.
+        err = self.check_reachable(*self.target)
+        if err:
+            self.event(f"Centering refused: {err}", logging.WARNING)
+            return err
         self._start(self._center_loop(self.target))
         return None
 
@@ -455,6 +492,7 @@ class Controller:
 
     def clear_calibration(self) -> None:
         self.boresights.clear()
+        self.guide_frames.clear()       # drawn around the old boresight: none until the next solve
         self._calib_path.unlink(missing_ok=True)
         self.event("Boresight calibrations cleared, both pier sides (using image center)")
 
@@ -901,6 +939,18 @@ class Controller:
         return norm_hours(mount_pos[0] + dra), clamp_dec(mount_pos[1] + ddec)
 
     def _record(self, m: Measurement, target, err: float | None, iteration: int) -> None:
+        # The guide frame's corners on the sky around the main scope, for the planetarium,
+        # and which way was up then (see _guide_frame). Kept per pier side: a meridian flip
+        # turns it half round.
+        try:
+            corners = m.wcs.offsets_arcmin(
+                [(0.5, 0.5), (m.width + 0.5, 0.5), (m.width + 0.5, m.height + 0.5), (0.5, m.height + 0.5)],
+                m.boresight_px)
+            site = self.site()
+            self.guide_frames[self.pier_key()] = (
+                corners, zenith_position_angle(*m.actual, *site) if site else None)
+        except (ValueError, ZeroDivisionError):
+            pass
         self.last = {
             "time": time.time(),
             "iteration": iteration,

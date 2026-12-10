@@ -36,6 +36,6 @@
   "focus":  { "exposure_s": 1.0 },
 
   "lx200": { "host": "0.0.0.0", "port": 4030, "epoch": "jnow", "sync_calibrates": true },
-  "web":   { "host": "0.0.0.0", "port": 8095 },
+  "web":   { "host": "0.0.0.0", "port": 80, "https_port": 443 },
   "data_dir": "~/.local/share/borkedsight"
 }

@@ -23,7 +23,7 @@ guide-camera image.
 ```
 Star-chart app ─────LX200 / Wi-Fi :4030────▶ BorkedSight ──INDI :7624──▶ indiserver
                                               │                            ├─ mount (e.g. EQMod)
-Browser (phone) ───────http :8095───────────▶ │ control page               └─ guide camera
+Browser (phone) ─────http(s) :80/:443───────▶ │ control page, planetarium  └─ guide camera
                                               └─ ASTAP plate solver
 ```
 
@@ -58,8 +58,8 @@ handset picks its own stars and slews to them. Before you start it:
 * **It doesn't avoid the Sun.** Never use it in daylight unless every optic, including the
   finder and guide scope, has a proper solar filter. A daytime slew can cross the Sun,
   which can blind you and damage the cameras.
-* The only pointing limit is `mount.min_altitude_deg` (5° above the horizon by default),
-  and it's only as good as the site location the mount has.
+* The only pointing limit is `mount.min_altitude_deg` (5° above the horizon by default).
+  Gotos and Center both check it, and it's only as good as the site location the mount has.
 
 You use it at your own risk (see [LICENSE](LICENSE)).
 
@@ -115,8 +115,10 @@ to use astrometry.net with the index files StellarMate already has. That require
 
 1. Start your equipment profile as usual (mount + guide camera drivers running).
 2. `python3 -m borkedsight -c config.json` (add `-v` to see every LX200/INDI message).
-3. Open `http://<stellarmate-ip>:8095/` on the phone. On the StellarMate hotspot that's
-   usually `10.250.250.1`.
+3. Open `http://<stellarmate-ip>/` on the phone. On the StellarMate hotspot that's
+   usually `10.250.250.1`. Started by hand like this, BorkedSight may not use port 80 (see
+   [Web page ports and HTTPS](#web-page-ports-and-https)); the log then says it's on
+   `http://<stellarmate-ip>:8095/` instead.
 
 The page has tabs: **Control** (status, Center target, Solve here, Unpark, Align handset),
 **Goto** (manual coordinates), **Calibrate**, **Camera** (the guide-camera preview and focus
@@ -193,8 +195,8 @@ everything below already installed:
    manifest that points at it.
 2. Before ejecting the card, you can change the hotspot's name and password in
    `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
-3. Boot the Pi and open its [settings page](#settings-page-and-profiles), `http://<pi>:8095/config`
-   (`http://10.42.0.1:8095/config` on the Pi's own hotspot), to set the camera, mount and
+3. Boot the Pi and open its [settings page](#settings-page-and-profiles), `http://<pi>/config`
+   (`http://10.42.0.1/config` on the Pi's own hotspot), to set the camera, mount and
    guide scope focal length, or SSH in and edit
    `/opt/borkedsight/config.json`. Change the drivers in `/etc/default/borkedsight-indi`
    if needed, then `sudo systemctl restart indiserver borkedsight`.
@@ -226,12 +228,17 @@ sudo reboot
   updates). Otherwise, after a minute, it starts the **BorkedSight** hotspot (default
   password `borkedsight`; change it in `borkedsight-hotspot.txt` on the SD card's boot
   partition). The Pi is then `10.42.0.1`: LX200 on port 4030, the web page on
-  `http://10.42.0.1:8095/`.
+  `http://10.42.0.1/`.
 * **GPS:** a GPS module on the GPIO serial pins (`/dev/serial0`) or a USB GPS goes through
   gpsd. The mount follows the INDI GPSD driver for location and time, and chrony sets the
   system clock from it. Pis have no battery-backed clock.
 * **Without a GPS,** `standalone.app_site_time` passes the location and time the app sends
   on connecting to the mount, and sets the system clock when it's more than a minute off.
+  Opening the [planetarium](#planetarium) page on a phone does the same with the phone's
+  clock, and its location on the https page. A phone's time is only used when the box's
+  clock hasn't been synchronised (a synchronised clock is kept even if a phone disagrees),
+  and not again for each page load (each new date costs an Autostar ~20 s); its location
+  only when none was given yet or it moved more than about 1 km.
   `standalone.system_time` sends the Pi's clock and time zone to the mount whenever it's
   set up, as long as NTP (home Wi-Fi) or the GPS has synchronised it, and
   `standalone.site` gives the mount a fixed location. On Autostar handsets turn Daylight
@@ -248,7 +255,7 @@ unless set in `config.json`):
 | `connect_mount` | Connect the mount at startup and again after a power cycle |
 | `unpark` | Unpark it each time it's connected |
 | `gps_device` | INDI GPS device the mount takes location and time from (`"GPSD"`) |
-| `app_site_time` | Pass the app's location and time to the mount |
+| `app_site_time` | Pass the app's location and time to the mount (and a phone's, from the planetarium page) |
 | `system_time` | Send the Pi's clock and time zone to the mount when it's set up, if the clock is synchronised |
 | `site` | Fixed location for the mount, `{"lat": 45.0, "lon": -93.0}` (degrees, east positive) |
 | `set_clock_command` | Command that sets the system clock to a UTC epoch (see `deploy/pi/borkedsight-settime`) |
@@ -363,7 +370,7 @@ versions, so BorkedSight looks them up each time.
 
 ## Settings page and profiles
 
-**Settings** at the top of the web page (`http://<box>:8095/config`) edits everything in
+**Settings** at the top of the web page (`http://<box>/config`) edits everything in
 `config.json`: guide scope focal length, camera, mount connection and type (alt-az or
 equatorial), solver, centering, the standalone options and so on. Read the hint
 under each setting; settings that differ from the default say what the default is.
@@ -390,6 +397,112 @@ under each setting; settings that differ from the default say what the default i
 * If BorkedSight doesn't come back after a restart (a port already in use, say), the reason
   is in `journalctl -u borkedsight`; fix `config.json` by hand.
 
+## Web page ports and HTTPS
+
+The web page is on the standard ports, so the address needs no port number:
+`http://<box>/` (port 80) and `https://<box>/` (port 443).
+
+* **Ports below 1024 need permission.** The `borkedsight` service has it
+  (`AmbientCapabilities=CAP_NET_BIND_SERVICE` in its unit file; no other root powers). Started
+  by hand, or if another web server already has port 80 or 443, the page uses **8095** (http)
+  and **8443** (https) instead, and the log says why. A box set up before this release keeps
+  its old service unit: run the setup script again, or add that line to
+  `/etc/systemd/system/borkedsight.service` and `sudo systemctl daemon-reload`. A
+  `config.json` that sets `web.port` to 8095 keeps using 8095.
+* **HTTPS** is there because phones only let secure pages use the compass and tilt sensors
+  (the planetarium's **Motion** button). At its first start BorkedSight makes a
+  **self-signed certificate** with the `openssl` program, kept in `<data_dir>/tls/`. No
+  certificate authority vouches for it, so the browser warns the first time: choose
+  Advanced, then Proceed (Chrome) or Show Details, then Visit this website (Safari).
+  Everything else works over plain http. Without `openssl`, HTTPS is off and the log says so.
+* The certificate names the box's hostname, `localhost`, the hotspot address `10.42.0.1` and
+  the address it had when the certificate was made. To make a new one (a new address,
+  say), delete `<data_dir>/tls/` and restart.
+
+| Key (in `web`) | Meaning |
+|---|---|
+| `port` | Plain http, default 80 (8095 if it can't be used) |
+| `https_port` | HTTPS, default 443 (8443 if it can't be used); `null` for no HTTPS |
+| `cert_file`, `key_file` | Your own certificate and key instead of the self-signed one (PEM files) |
+| `host` | Listen address, default every interface |
+
+## Planetarium
+
+**Sky** at the top of the web page (`http://<box>/sky`) is a full-screen star chart, drawn
+by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
+
+* Drag to look around, pinch to zoom, tap a star, planet or deep-sky object to select it.
+  **Search** finds objects by name (Vega, Jupiter, M31, NGC 7000), offline.
+* For the selected object: **GoTo** (slew and center), **Sync** (it's centered in the main
+  scope: the same as Sync in a star-chart app, so it also calibrates unless
+  `lx200.sync_calibrates` is off) and **Calibrate**. Each asks first. GoTo and Center refuse when the
+  Sun is less than 6° below the horizon or the target is below `mount.min_altitude_deg` (worked
+  out for the chart's location, so it works even when the mount's driver has no site).
+* A red cross shows where the main scope points, with a circle for each eyepiece's true
+  field (from the `main_scope` settings below), and a blue box (dark orange at night) shows
+  the guide camera's field (after the first solve).
+* The sky is drawn as seen from **the phone's location** when the browser gives it, which
+  it only does on the [HTTPS](#web-page-ports-and-https) page, after asking; otherwise from
+  the mount's site (or `standalone.site`). The page says which. With
+  `standalone.app_site_time` on, the box and the mount also get the phone's location and
+  clock, as from a star-chart app: so a box without internet or GPS needs nothing else
+  (see [Standalone box](#standalone-box-raspberry-pi-no-stellarmate)).
+* **Sky photos:** zoom in on a nebula or galaxy and the real colour photo fades in (the
+  Digitized Sky Survey, STScI/NASA, colored by CDS), as on Stellarium Web. The install script
+  keeps a copy on the box, so they work at the scope; a phone with internet loads finer
+  detail online from `planetarium.dss_url`. **🖼** turns the photos and the Milky Way off
+  (each phone remembers).
+* **☀ / 🌙** switches between the normal view and red **night vision** (panels and sky red
+  and dimmed), remembered on each phone.
+* Search finds stars by name, planets, and Messier, NGC and IC objects anywhere in the sky
+  (not catalogue numbers such as HIP).
+* **◀ Control** goes back to the control page, on the tab you left it on; tap the state
+  line for its Log tab. **⚙** opens the settings page.
+* **Scope** keeps the view on the telescope; **Stop** stops the mount.
+* The round button at the bottom right opens the same **joystick** as on the control page
+  (with the same top speed and N/S, E/W flips), for centering a star before Sync or
+  Calibrate.
+* **Motion** looks around by pointing the phone at the sky. It needs the
+  [HTTPS](#web-page-ports-and-https) page; over http the button offers to switch.
+
+The engine isn't part of BorkedSight: it's licensed under the GNU AGPL v3, and it's built
+from C into WebAssembly. Install it, with about 5 MB of sky data (stars to magnitude 7,
+deep-sky objects, planets, constellations; everything comes from the box, no internet
+needed at the scope):
+
+```bash
+sh tools/install-planetarium.sh            # builds it with Docker, into ~/.local/share/borkedsight/planetarium
+```
+
+Building needs Docker and the internet, and is too much for a Pi Zero. Instead, download
+`planetarium.tar.gz` from a [release](https://github.com/c4tachan/BorkedSight/releases) (or
+build it on a PC), copy it to the box, and there run
+`TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh <data_dir>/planetarium` as the
+user BorkedSight runs as. Until it's installed, the Sky page says how. The script also downloads the
+sky photos from Stellarium's server (about 50 MB; `DSS_ORDER=3` for 12 MB and less detail,
+`5` for 200 MB and more, `0` for none). They aren't in the tarball: they're the survey's, not
+ours to pass on. Run it again to finish an interrupted download.
+
+The tarball is built by GitHub Actions ([planetarium.yml](.github/workflows/planetarium.yml)):
+for each version tag, and on demand (Actions > Planetarium > Run workflow, which can also
+build another engine commit).
+
+The main scope's settings (Settings → Main scope) set up the field circles. Each eyepiece's
+true field is its apparent field × its focal length ÷ the telescope's focal length:
+
+| Key (in `main_scope`) | Meaning |
+|---|---|
+| `focal_length_mm` | The telescope you look through |
+| `eyepieces` | `[{"name": "25 mm", "focal_length_mm": 25, "afov_deg": 52}, ...]`: focal length and apparent field of each (the name is optional) |
+
+| Key (in `planetarium`) | Meaning |
+|---|---|
+| `fov_circles_arcmin` | More circles around the scope's cross besides the eyepieces' fields, as diameters in arcminutes, e.g. a finder's: `[300]` |
+| `crosshair_arcmin` | The cross's size; default as wide as the widest circle (30′ without any) |
+| `guide_fov` | Outline the guide camera's field, default on (after the first solve on each side of the pier). On an alt-az mount it turns with the field rotation as the sky moves and the scope slews |
+| `dss_url` | Where phones with internet load sky photos when the box has no copy, default Stellarium's. Empty: only the box's copy |
+| `dir` | Where the engine and sky data are, default `<data_dir>/planetarium` |
+
 ## Connect your star-chart app
 
 Add a telescope in the app's telescope-control settings:
@@ -406,7 +519,7 @@ Examples:
 
 ## Network security
 
-Neither the web page (port 8095) nor the LX200 port (4030) needs a password, and both
+Neither the web page (ports 80 and 443) nor the LX200 port (4030) needs a password, and both
 listen on every network interface. Anyone who can reach them can move the telescope.
 That's normal for LX200 equipment, and fine on your own Wi-Fi or the box's hotspot, but:
 
@@ -418,6 +531,8 @@ That's normal for LX200 equipment, and fine on your own Wi-Fi or the box's hotsp
   so the same goes for it.
 * To limit a service to one interface, set `web.host` or `lx200.host` to that interface's
   address (`127.0.0.1` for the box itself only).
+* HTTPS encrypts the page, but it adds no password: anyone who can reach the box can still
+  use it.
 
 ## Calibrate the boresight
 
@@ -489,10 +604,12 @@ Gain and similar settings use the driver's property names. List them with
 | "several cameras found" | Set `camera.device` to part of the guide camera's INDI name |
 | Solves slow or fail | Set `optics.focal_length_mm`; try a longer `camera.exposure_s`; check the ASTAP database |
 | Centering stops at about the same error each time | Raise `tolerance_arcsec` slightly, or check backlash / balance |
-| Goto refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
+| Goto or Center refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
 | Goto refused "Mount not connected" | Check the mount is powered and plugged in; the log's "Standalone: mount not ready" line says why connecting failed. With `standalone.connect_mount` off, connect it in Ekos |
 | Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
 | Settings page: "can't be written by the user BorkedSight runs as" | `sudo chown <service user> config.json` (`_borkedsight` on the Pi image) |
+| The web page isn't at `http://<box>/` | Port 80 couldn't be used: the log ("the web page uses port 8095 instead") says why, and the page is at `http://<box>:8095/` |
+| Planetarium: "isn't installed on this box" | Run `tools/install-planetarium.sh` (see [Planetarium](#planetarium)) |
 | `stellarmate.local` doesn't resolve on the phone | Phones often don't support `.local` names; use the IP address (`stellarmate.lan` also works if the phone uses the router's DNS) |
 
 ## Development

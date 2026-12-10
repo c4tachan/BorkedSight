@@ -208,14 +208,34 @@ async function restart() {
   waitForRestart();
 }
 
+// Where a port setting really ends up after the restart. An unchanged one stays where it's
+// listening now (maybe a fallback). A changed one below 1024 falls back only if this run was
+// refused one for want of permission (a port another program has may be free next time);
+// otherwise it's the port set, and the message offers the fallback in case.
+function landingPort(scheme, port) {
+  const listening = C.listening || {}, run = C.running_web || {}, fb = C.fallback_ports || {};
+  const configured = { http: run.port, https: run.https_port }[scheme];
+  if (port === configured && listening[scheme]) return listening[scheme];
+  return port < 1024 && C.low_ports_denied && fb[scheme] ? fb[scheme] : port;
+}
+
 // The page is served by BorkedSight itself, so wait for it to come back.
 async function waitForRestart() {
   message('Restarting…');
   const before = C.instance;   // the old process answers until it has shut down
-  const port = C.values['web.port'];
-  if (String(port) !== location.port && !(location.port === '' && port === 80)) {
-    message(`Restarting… the page moves to port ${port}.`);
-    setTimeout(() => { location.port = port; }, 4000);
+  // A changed port (of the protocol this page came over) moves the page. Comparing with the
+  // running setting rather than location.port: the page may be on a fallback port (8095).
+  const https = location.protocol === 'https:';
+  const key = https ? 'https_port' : 'port';
+  const want = C.values['web.' + key], was = (C.running_web || {})[key];
+  if (want !== was) {
+    const scheme = want == null ? 'http' : (https ? 'https' : 'http');
+    const port = want == null ? C.values['web.port'] : want;
+    const url = p => `${scheme}://${location.hostname}${p === (scheme === 'https' ? 443 : 80) ? '' : ':' + p}`;
+    const fbPort = (C.fallback_ports || {})[scheme];
+    const to = url(landingPort(scheme, port)), fallback = fbPort ? url(fbPort) : to;
+    message(`Restarting… the page moves to ${to}/` + (fallback !== to ? ` (if it doesn't open: ${fallback}/)` : ''));
+    setTimeout(() => { location.href = to + location.pathname; }, 4000);
     return;
   }
   await new Promise(r => setTimeout(r, 2000));
