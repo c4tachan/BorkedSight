@@ -269,7 +269,9 @@ FIELDS: list[dict] = [
     _field("standalone.unpark", "bool", "Unpark the mount", "Each time it's connected"),
     _field("standalone.gps_device", "str", "GPS device",
            'INDI GPS device the mount takes location and time from, e.g. "GPSD"', null=True),
-    _field("standalone.app_site_time", "bool", "Use the app's location and time"),
+    _field("standalone.app_site_time", "bool", "Use the app's location and time",
+           "From a star-chart app, and from a phone opening the planetarium page: the box's "
+           "clock and the mount's site and time"),
     _field("standalone.system_time", "bool", "Send this box's clock to the mount",
            "Only when the clock is synchronised"),
     _field("standalone.site", "json", "Fixed site",

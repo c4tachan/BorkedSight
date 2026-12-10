@@ -6,7 +6,9 @@ import asyncio
 import errno
 import json
 import logging
+import math
 import ssl
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .coords import j2000_to_jnow, parse_sexagesimal
@@ -40,7 +42,8 @@ ENGINE_FILES = ("stellarium-web-engine.js", "stellarium-web-engine.wasm")
 class WebServer:
     def __init__(self, controller, indi, host: str, port: int, preview_path: Path,
                  store=None, restart=None, sky_dir: Path | None = None,
-                 https_port: int | None = None, ssl_context: ssl.SSLContext | None = None):
+                 https_port: int | None = None, ssl_context: ssl.SSLContext | None = None,
+                 standalone=None):
         self.ctl, self.indi, self.host, self.port = controller, indi, host, port
         self.https_port = https_port if ssl_context is not None else None
         self.ssl_context = ssl_context
@@ -51,6 +54,7 @@ class WebServer:
         self.preview_path = Path(preview_path)
         self.store = store          # profiles.ConfigStore: the settings page
         self.restart = restart      # called to restart BorkedSight with the saved settings
+        self.standalone = standalone   # standalone.Standalone: takes a phone's location and time
 
     async def start(self) -> None:
         await self._listen("http", self.port, None)
@@ -194,10 +198,29 @@ class WebServer:
             self.ctl.clear_offsets()
         elif action == "clear-calibration":
             self.ctl.clear_calibration()
+        elif action == "site-time":
+            return _json({"ok": True, "error": None, **await self._site_time(args)})
         else:
             return 404, "text/plain", b"unknown action"
         return _json({"ok": err is None, "error": err}, 200 if err is None else 400)
 
+    async def _site_time(self, args: dict) -> dict:
+        """A phone's clock and location: the sky page sends them when it opens and when the
+        phone has a new location. The box takes what it needs (Standalone.phone_site_time)."""
+        utc_ms = float(args["utc_ms"])
+        offset_h = float(args.get("utc_offset_h") or 0)
+        # 2001 to 2286 (13-digit milliseconds), and real time zones
+        if not (math.isfinite(utc_ms) and 1e12 <= utc_ms < 1e13 and -14 <= offset_h <= 14):
+            raise ValueError("utc_ms or utc_offset_h out of range")
+        lat = lon = None
+        if args.get("lat") is not None and args.get("lon") is not None:
+            lat, lon = float(args["lat"]), float(args["lon"])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 360):
+                raise ValueError("lat or lon out of range")
+        if self.standalone is None:
+            return {"time": "off", "site": "off"}
+        return await self.standalone.phone_site_time(
+            datetime.fromtimestamp(utc_ms / 1000, timezone.utc), offset_h, lat, lon)
 
     async def _sync(self, ra: float, dec: float) -> str | None:
         """The planetarium's Sync: what the app's Sync does (the main scope is centered on

@@ -153,6 +153,56 @@ class StandaloneTests(unittest.TestCase):
             self.assertGreater(m.prepared, 2)              # that one is reconnected
         asyncio.run(go())
 
+    def test_phone_values_are_opt_in_like_an_apps(self):
+        m = FakeMount()
+        s = Standalone(m, None, {"app_site_time": False})
+        done = asyncio.run(s.phone_site_time(datetime.now(timezone.utc), -5, 45, -93))
+        self.assertEqual(done, {"time": "off", "site": "off"})
+        self.assertEqual((s.site, s.time), (None, None))
+
+    def test_phone_location_sent_once_until_it_moves(self):
+        async def go():
+            m = FakeMount()
+            s = Standalone(m, None, {"app_site_time": True})
+            now = datetime.now(timezone.utc)
+            with mock.patch("borkedsight.standalone.APP_SETTLE_S", 0.01), \
+                    mock.patch("borkedsight.standalone.system_clock_synced", return_value=True):
+                self.assertEqual(await s.phone_site_time(now, -5), {"time": "not needed", "site": "not given"})
+                self.assertEqual((await s.phone_site_time(now, -5, 45, -93))["site"], "sent")
+                await s._push_task
+                self.assertEqual((await s.phone_site_time(now, -5, 45.004, -93.004))["site"], "not needed")
+                self.assertEqual((await s.phone_site_time(now, -5, 45.05, -93))["site"], "sent")   # ~5 km
+                await s._push_task
+            self.assertEqual(m.calls, [("site", 45, -93), ("site", 45.05, -93)])   # the box's clock is fine
+        asyncio.run(go())
+
+    def test_phone_time_used_when_the_box_clock_cant_be(self):
+        async def go():
+            m = FakeMount()
+            s = Standalone(m, None, {"app_site_time": True})
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            with mock.patch("borkedsight.standalone.APP_SETTLE_S", 0.01):
+                with mock.patch("borkedsight.standalone.system_clock_synced", return_value=False):
+                    # Powered up away from the internet: not synchronised, nothing given yet.
+                    self.assertEqual((await s.phone_site_time(now, -5))["time"], "sent")
+                    await s._push_task
+                    # Reloading the page gives the same time again: no new 20 s Autostar update.
+                    self.assertEqual((await s.phone_site_time(now + timedelta(seconds=5), -5))["time"],
+                                     "not needed")
+                with mock.patch("borkedsight.standalone.system_clock_synced", return_value=None):
+                    # Can't tell (not Linux): a minute or more off the phone, the phone's is better.
+                    far = now + timedelta(minutes=30)
+                    self.assertEqual((await s.phone_site_time(far, -5))["time"], "sent")
+                    await s._push_task
+                with mock.patch("borkedsight.standalone.system_clock_synced", return_value=True):
+                    # A synchronised clock is right: a phone set by hand an hour off isn't used.
+                    self.assertEqual((await s.phone_site_time(now + timedelta(hours=1), -5))["time"],
+                                     "not needed")
+            self.assertEqual([c[0] for c in m.calls], ["time", "time"])
+            for (_, sent, _), given in zip(m.calls, (now, far)):     # brought up to date when sent
+                self.assertAlmostEqual((sent - given).total_seconds(), 0, delta=1)
+        asyncio.run(go())
+
     def test_clock_set_only_when_far_off(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d, "epoch")

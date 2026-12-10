@@ -4,8 +4,8 @@ On StellarMate, Ekos connects the mount, gives it the site and time and unparks 
 small box running only indiserver and BorkedSight has nobody to do that, so this does,
 for an INDI mount or a handset on a serial port (serialmount.py), using a GPS (through the
 INDI GPS driver, which INDI mounts can follow directly), the
-location and time that star-chart apps send over LX200 when they connect, and/or the
-box's own synchronised clock and a configured site.
+location and time that star-chart apps send over LX200 when they connect (and phones, from
+the web page), and/or the box's own synchronised clock and a configured site.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 RETRY_S = 5.0
 MAX_RETRY_S = 30.0
 APP_SETTLE_S = 1.0       # an app sends site and time in a burst on connecting: send them once
+SITE_MOVED_DEG = 0.01    # ~1 km: a phone's new location closer than this isn't sent to the mount again
 
 
 class Standalone:
@@ -116,6 +117,38 @@ class Standalone:
         self._time_pending = True
         await self._set_clock(utc)
         self._push_soon()
+
+    async def phone_site_time(self, utc: datetime, offset_h: float,
+                              lat: float | None = None, lon_east: float | None = None) -> dict:
+        """The location and time from a phone's browser (the web page opens with them), used
+        like an app's (app_site_time). Every page load sends them, so only what's needed goes
+        on: the time when this box's clock isn't synchronised (no internet, no GPS, no clock
+        battery), or can't tell and is a minute or more off, and it isn't the time an app or
+        phone already gave (each new date costs an Autostar ~20 s); the location when none
+        was given yet or it moved. A synchronised clock is kept: a phone a minute off it is
+        the one that's wrong (set by hand), and would otherwise reset the box's clock and the
+        mount's. Returns what was done with each, for the log and the tests."""
+        if not self.cfg.get("app_site_time"):
+            return {"time": "off", "site": "off"}
+        done = {"time": "not needed", "site": "not given"}
+        if lat is not None and lon_east is not None:
+            moved = self.site is None or max(abs(lat - self.site[0]),
+                                             abs((lon_east - self.site[1] + 180) % 360 - 180)) >= SITE_MOVED_DEG
+            if moved:
+                log.info("Location from a phone: %.3f %+.3f", lat, lon_east)
+                await self.app_site(lat, lon_east)
+            done["site"] = "sent" if moved else "not needed"
+        synced = system_clock_synced()
+        if synced is False or (synced is None and abs(utc.timestamp() - time.time()) >= 60):
+            known = None
+            if self.time:
+                given, _, received = self.time
+                known = given + timedelta(seconds=time.monotonic() - received)
+            if known is None or abs((utc - known).total_seconds()) >= 60:
+                log.info("Time from a phone: %s (UTC%+.1f)", utc.isoformat(timespec="seconds"), offset_h)
+                await self.app_time(utc, offset_h)
+                done["time"] = "sent"
+        return done
 
     def _push_soon(self) -> None:
         """Pass the app's site and time on to the mount in the background. The LX200 session

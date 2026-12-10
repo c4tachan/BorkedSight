@@ -234,6 +234,11 @@ sudo reboot
   system clock from it. Pis have no battery-backed clock.
 * **Without a GPS,** `standalone.app_site_time` passes the location and time the app sends
   on connecting to the mount, and sets the system clock when it's more than a minute off.
+  Opening the [planetarium](#planetarium) page on a phone does the same with the phone's
+  clock, and its location on the https page. A phone's time is only used when the box's
+  clock hasn't been synchronised (a synchronised clock is kept even if a phone disagrees),
+  and not again for each page load (each new date costs an Autostar ~20 s); its location
+  only when none was given yet or it moved more than about 1 km.
   `standalone.system_time` sends the Pi's clock and time zone to the mount whenever it's
   set up, as long as NTP (home Wi-Fi) or the GPS has synchronised it, and
   `standalone.site` gives the mount a fixed location. On Autostar handsets turn Daylight
@@ -250,7 +255,7 @@ unless set in `config.json`):
 | `connect_mount` | Connect the mount at startup and again after a power cycle |
 | `unpark` | Unpark it each time it's connected |
 | `gps_device` | INDI GPS device the mount takes location and time from (`"GPSD"`) |
-| `app_site_time` | Pass the app's location and time to the mount |
+| `app_site_time` | Pass the app's location and time to the mount (and a phone's, from the planetarium page) |
 | `system_time` | Send the Pi's clock and time zone to the mount when it's set up, if the clock is synchronised |
 | `site` | Fixed location for the mount, `{"lat": 45.0, "lon": -93.0}` (degrees, east positive) |
 | `set_clock_command` | Command that sets the system clock to a UTC epoch (see `deploy/pi/borkedsight-settime`) |
@@ -438,8 +443,10 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
   the guide camera's field (after the first solve).
 * The sky is drawn as seen from **the phone's location** when the browser gives it, which
   it only does on the [HTTPS](#web-page-ports-and-https) page, after asking; otherwise from
-  the mount's site (or `standalone.site`). The page says which. It's only used for the
-  chart: nothing is sent to the mount.
+  the mount's site (or `standalone.site`). The page says which. With
+  `standalone.app_site_time` on, the box and the mount also get the phone's location and
+  clock, as from a star-chart app: so a box without internet or GPS needs nothing else
+  (see [Standalone box](#standalone-box-raspberry-pi-no-stellarmate)).
 * **Sky photos:** zoom in on a nebula or galaxy and the real colour photo fades in (the
   Digitized Sky Survey, STScI/NASA, colored by CDS), as on Stellarium Web. The install script
   keeps a copy on the box, so they work at the scope; a phone with internet loads finer

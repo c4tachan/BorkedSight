@@ -62,7 +62,7 @@ async def run(cfg: dict, config_path: str | None = None) -> bool:
                     sky_dir=cfg["planetarium"].get("dir") or data_dir / "planetarium",
                     https_port=cfg["web"].get("https_port"),
                     ssl_context=server_context(cfg["web"], data_dir) if cfg["web"].get("https_port") else None,
-                    ).start()
+                    standalone=standalone).start()
     if not PREVIEW_AVAILABLE:
         log.info("numpy/Pillow not installed: web preview disabled")
 

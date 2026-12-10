@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -146,6 +147,30 @@ class SkyServerTest(unittest.TestCase):
         self.assertEqual(self.ctl.app_synced, [])
         self.assertEqual(self.call("POST", "/api/sync", {"ra": "359", "ra_unit": "deg", "dec": "-90",
                                                          "epoch": "jnow"})[0], 200)
+
+    def test_phone_site_and_time(self):
+        got = []
+
+        class FakeStandalone:
+            async def phone_site_time(self, utc, offset_h, lat, lon):
+                got.append((utc, offset_h, lat, lon))
+                return {"time": "sent", "site": "sent" if lat is not None else "not given"}
+
+        # No standalone set-up (e.g. the tests' server): accepted, nothing done.
+        res = self.call("POST", "/api/site-time", {"utc_ms": 1.8e12})[2]
+        self.assertEqual(res, {"ok": True, "error": None, "time": "off", "site": "off"})
+        self.web.standalone = FakeStandalone()
+        status, _, res = self.call("POST", "/api/site-time",
+                                   {"utc_ms": 1796000000123, "utc_offset_h": -5, "lat": 45.5, "lon": -93.25})
+        self.assertEqual((status, res["time"], res["site"]), (200, "sent", "sent"))
+        self.assertEqual(got[-1][0], datetime(2026, 11, 30, 0, 53, 20, 123000, tzinfo=timezone.utc))
+        self.assertEqual(got[-1][1:], (-5.0, 45.5, -93.25))
+        self.call("POST", "/api/site-time", {"utc_ms": 1796000000000, "lat": 45.5})   # no longitude
+        self.assertEqual(got[-1][1:], (0.0, None, None))
+        for bad in ({}, {"utc_ms": "soon"}, {"utc_ms": 5}, {"utc_ms": 1.8e12, "utc_offset_h": 30},
+                    {"utc_ms": 1.8e12, "lat": 91, "lon": 0}, {"utc_ms": 1.8e12, "lat": "NaN", "lon": 0}):
+            self.assertEqual(self.call("POST", "/api/site-time", bad)[0], 400, bad)
+        self.assertEqual(len(got), 2)
 
     def test_eyepiece_fields(self):
         cfg = load_config(None)

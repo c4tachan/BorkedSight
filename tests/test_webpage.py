@@ -273,6 +273,12 @@ class SkyPageTest(unittest.TestCase):
         body = _function(self.script, "lookAtRaDec")
         self.assertLess(body.index("stel.core.lock = 0"), body.index("stel.lookAt("))
 
+    def test_sends_the_phones_time_and_fresh_location(self):
+        self.assertIn("fetch('/api/site-time'", _function(self.script, "sendSiteTime"))
+        self.assertIn("\nsendSiteTime(null);", self.script)              # the time, as the page opens
+        got = self.script.split("const got = p => {", 1)[1].split("};", 1)[0]
+        self.assertIn("sendSiteTime(deviceSite)", got)                # a fix just made, not the stored one
+
     def test_scope_and_search_turn_motion_off(self):
         # Both point the view themselves; Motion, setting it every frame, would take it back.
         follow = self.script.split("$('follow').onclick = () => {", 1)[1].split("\n};", 1)[0]
