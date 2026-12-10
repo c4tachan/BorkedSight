@@ -692,12 +692,14 @@ class CenteringTests(unittest.TestCase):
 
         async def scenario():
             ctl = self.make_controller()
-            ctl.target = (1.0, 30.0)
-            ctl.center()
+            # On the meridian, so the horizon limit never refuses it whatever the time of day.
+            target = (lst_hours(-93.0), 30.0)
+            ctl.target = target
+            self.assertIsNone(ctl.center())
             await self.finish(ctl)
             self.assertEqual(ctl.state, "failed")
             self.assertIn("no position", ctl.detail)
-            ctl.sync_to(1.0, 30.0)
+            ctl.sync_to(*target)
             self.assertEqual(ctl.offsets, {})
             self.assertEqual(self.hints, [])
         asyncio.run(scenario())
