@@ -65,7 +65,7 @@ class FakeHandset(Transport):
         self.d_drops = 0                         # :D# requests to leave unanswered
         self.drops_per_slew = (0, 0)             # (ed_drops, d_drops) set at each alignment slew
         self.rate = "RS"
-        self.move_speeds = {"RG": 0.016, "RC": 0.14, "RM": 1.0, "RS": 4.0}   # deg/s: twice the guesses
+        self.move_speeds = {"RG": 0.016, "RC": 0.14, "RM": 1.0, "RS": 9.0}   # deg/s: twice the guesses
         self.ignore_moves = False
         self._moving: dict[str, tuple[float, float]] = {}
         self._pending = ""
@@ -740,6 +740,22 @@ class SerialMountTests(unittest.TestCase):
                 await m.close()
 
         self.assertEqual(run(go()), "RM")
+
+    def test_first_big_nudge_at_a_guessed_speed_stops_short(self):
+        # 2026-12-11: a 14 deg nudge at a guessed MAX speed went 29 deg, into the trees.
+        async def go():
+            m, h = make()
+            try:
+                await m.nudge_altaz(1.5, 0.0)          # FIND, speed still a guess (half the real)
+                first = h.alt
+                await m.nudge_altaz(-1.5, 0.0)         # learned now: the whole way
+                return first, first - h.alt
+            finally:
+                await m.close()
+
+        first, second = run(go())
+        self.assertAlmostEqual(first, 1.8, delta=0.3)      # aimed at 60%: 1.8 s at 1 deg/s, not 3 s
+        self.assertAlmostEqual(second, 1.5, delta=0.3)
 
     def test_nudge_reports_a_handset_that_does_not_move(self):
         async def go():

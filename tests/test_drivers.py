@@ -199,6 +199,25 @@ class DriverManagerTest(unittest.TestCase):
                 self.assertIn("can't start drivers", m.status()["state"])
             self.run_manager(m, steps)
 
+    def test_other_box_without_the_program_here_says_it_cant_start(self):
+        # The driver runs on the INDI server's box, so not being installed here means nothing
+        self.client.host = "192.0.2.1"
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertIn("can't start drivers", m.status()["state"])
+        with mock.patch.object(drivers.shutil, "which", lambda name: None):
+            self.run_manager(m, steps)
+
+    def test_odd_driver_name_from_a_hand_edited_config_is_never_written(self):
+        self.listen()
+        for name in ("indi_svbony_ccd\nstart indi_x", "indi_asi_ccd -n x", "rm", "../indi_x"):
+            m = DriverManager(self.client, name, self.fifo)
+            self.run_manager(m, lambda: asyncio.sleep(0.15))
+            self.assertEqual(self.written(), "", name)
+            self.assertIn("isn't an INDI driver's name", m.status()["state"])
+
     def test_indiserver_not_reading(self):
         m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)    # nobody listens
 

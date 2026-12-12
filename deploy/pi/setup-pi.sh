@@ -86,6 +86,7 @@ key-mgmt=wpa-psk
 proto=rsn
 pairwise=ccmp
 group=ccmp
+pmf=1
 psk=$HOTSPOT_PSK
 
 [ipv4]
@@ -95,6 +96,14 @@ method=shared
 method=auto
 EOF
     sudo chmod 600 "$NMFILE"
+    [ -z "$LIVE" ] || sudo nmcli connection reload
+fi
+# Protected management frames off (pmf=1): with NetworkManager's default the Pi Zero 2 W's
+# Wi-Fi chip fails the WPA2 handshake in hotspot mode and phones say the password is wrong.
+# Also fixes hotspots made by earlier versions of this script.
+if ! sudo grep -q '^pmf=' "$NMFILE"; then
+    sudo sed -i '/^\[wifi-security\]/a pmf=1' "$NMFILE"
+    echo "hotspot: protected management frames turned off (phones couldn't join)"
     [ -z "$LIVE" ] || sudo nmcli connection reload
 fi
 if [ ! -e "$BOOT/borkedsight-hotspot.txt" ]; then

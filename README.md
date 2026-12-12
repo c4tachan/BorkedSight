@@ -355,9 +355,14 @@ star" prompt it plate-solves and nudges the scope with timed arrow moves (`:Mn/s
 goto would end the alignment) until the star is on the boresight, within
 `centering.tolerance_arcsec`, then presses ENTER. Where the handset thinks it points after
 its slew is taken as the star's position, so no star catalogue is needed. Each axis's speed
-and direction at each rate are learned from the handset's own alt/az after every nudge.
-If the solve fails (trees, a house, cloud), it presses Scroll Down (`:EK68#`) so the
-handset picks another star. It centers on the guide scope's boresight: calibrate it first
+and direction at each rate are learned from the handset's own alt/az after every nudge
+(until then, a big nudge aims for 60% of the way, so a wrong guess can't throw the scope
+past the star). If the solve fails (trees, a house, cloud), also after a nudge, or solves
+at an image scale more than 25% off the configured optics (a false match), it presses
+Scroll Down (`:EK68#`) so the handset picks another star. After a nudge that fails it
+solves again to see where the scope went. A star that can't be centered (within
+`align_center_iterations` solves, or the handset won't nudge, or the site is unknown) is
+given to the handset only if it's within 1°; otherwise another star is asked for too. It centers on the guide scope's boresight: calibrate it first
 (Sync on a star centered in the eyepiece) for the best alignment; uncalibrated, it centers
 on the image center and plate solving corrects the difference later. One more solve after
 the alignment starts the corrections. The handset picks the stars and slews to them on its
@@ -373,7 +378,7 @@ versions, so BorkedSight looks them up each time.
 | `align_method` | Which Setup > Align item to run, default `"Easy"` |
 | `align_solve_stars` | Solve at each alignment star (and ask for another star when that fails), default on |
 | `align_center_stars` | Nudge each alignment star onto the boresight before ENTER, default on |
-| `align_center_iterations` | Solves per star before taking it as it is, default 5 |
+| `align_center_iterations` | Solves per star before taking it as it is (if within 1°; else another star), default 5 |
 | `align_prompt_s` | How long the scope must be still (no slew, no ENTER) before a prompt on the screen is answered, default 3 s |
 | `align_timeout_s` | Give up after this long, default 600 s |
 
@@ -652,6 +657,7 @@ Gain and similar settings use the driver's property names. List them with
 | Goto or Center refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
 | Goto refused "Mount not connected" | Check the mount is powered and plugged in; the log's "Standalone: mount not ready" line says why connecting failed. With `standalone.connect_mount` off, connect it in Ekos |
 | Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
+| Phone can't join the BorkedSight hotspot: "check password" or "incorrect password", though it's right | Boxes set up before December 2026, including the v0.1.0-alpha.1 image, offer protected management frames, which the Pi's Wi-Fi chip can't handle in hotspot mode. Run `setup-pi.sh` again, or `sudo nmcli connection modify BorkedSight-Hotspot 802-11-wireless-security.pmf disable`, then reboot. On the phone, forget the network before trying again |
 | Settings page: "can't be written by the user BorkedSight runs as" | `sudo chown <service user> config.json` (`_borkedsight` on the Pi image) |
 | The web page isn't at `http://<box>/` | Port 80 couldn't be used: the log ("the web page uses port 8095 instead") says why, and the page is at `http://<box>:8095/` |
 | Planetarium: "isn't installed on this box" | Run `tools/install-planetarium.sh` (see [Planetarium](#planetarium)) |

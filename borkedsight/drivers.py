@@ -19,6 +19,7 @@ import asyncio
 import errno
 import logging
 import os
+import re
 import shutil
 import time
 
@@ -31,6 +32,10 @@ LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 SETTLE_S = 8.0              # after connecting, for running drivers to define their devices
 RETRY_S = (30, 60, 120, 300)   # restarting a driver that shows no camera: 30 s, then longer
 POLL_S = 2.0
+# What goes into a FIFO line: an INDI driver's program name, nothing that could add an
+# option or another command (the Settings page only offers CAMERA_DRIVERS; this is for a
+# hand-edited config file).
+DRIVER_NAME = re.compile(r"indi_[A-Za-z0-9_.-]+")
 
 
 class DriverManager:
@@ -41,6 +46,10 @@ class DriverManager:
         self.fifo = fifo if fifo and str(indi.host).lower() in LOCAL_HOSTS else None
         self.state = "not started by BorkedSight" if self.driver is None else "waiting for the INDI server"
         self.starts = 0             # times started since its camera was last seen
+        self.valid = self.driver is None or bool(DRIVER_NAME.fullmatch(self.driver))
+        if not self.valid:
+            self.state = f"not started: {self.driver!r} isn't an INDI driver's name (indi_...)"
+            log.warning("Camera driver: %s", self.state)
 
     def status(self) -> dict:
         return {"driver": self.driver, "label": CAMERA_DRIVERS.get(self.driver or ""),
@@ -56,7 +65,7 @@ class DriverManager:
 
     async def run(self) -> None:
         """Keep the chosen camera's driver running on the INDI server."""
-        if self.driver is None:
+        if self.driver is None or not self.valid:
             return
         connection = None
         settled_at = next_try = 0.0
@@ -89,12 +98,13 @@ class DriverManager:
         return [d for d in self.indi.devices() if driver_of(self.indi, d) == self.driver]
 
     def _start(self) -> None:
-        if shutil.which(self.driver) is None:
-            self._set(f"not installed on this box (no {self.driver} program)", logging.WARNING)
-            return
+        # First: on another box's INDI server (or Ekos's) the program needn't be on this one
         if not self.can_start():
             self._set("not running, and BorkedSight can't start drivers on this INDI server: "
                       "add it to the INDI server's drivers", logging.WARNING)
+            return
+        if shutil.which(self.driver) is None:
+            self._set(f"not installed on this box (no {self.driver} program)", logging.WARNING)
             return
         first = self.starts == 0
         if self._write(f"stop {self.driver}\nstart {self.driver}\n"):

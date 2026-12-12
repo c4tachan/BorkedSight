@@ -47,10 +47,15 @@ ALIGN_STARS = {"easy": 2, "one star": 1, "two star": 2}
 MENU_START_S = 1.5           # how long :ES may take to leave the main menu before it counts as ignored
 # Nudges (nudge_altaz): first guesses of each rate's speed in axis degrees per second, for
 # :Mn# (altitude) and :Me# (azimuth; a bench test saw :Me# lower the azimuth). Learned from
-# the handset's own alt/az after every nudge, sign included.
-NUDGE_GUESS = {"GUIDE": 0.008, "CENTERING": 0.07, "FIND": 0.5, "MAX": 2.0}
+# the handset's own alt/az after every nudge, sign included. (A DS-2114 moved 4.8 deg/s at MAX.)
+NUDGE_GUESS = {"GUIDE": 0.008, "CENTERING": 0.07, "FIND": 0.5, "MAX": 4.5}
 NUDGE_MAX_S = 6.0            # pick the slowest rate that gets there within this
 NUDGE_MIN_S = 0.3            # shorter pulses than this are too ragged to bother with
+# A big move at a rate whose speed is still a guess aims this far, so a wrong guess
+# undershoots (the next solve finishes the job) rather than throwing the scope past the
+# star, maybe into the trees.
+NUDGE_CAUTIOUS_DEG = 1.0
+NUDGE_FIRST_FRACTION = 0.6
 NUDGE_RESTORE_RATE = "FIND"  # the rate left after a nudge when the one before it is unknown
 FAILURES_TO_DISCONNECT = 3
 REBOOT_FAILURES = 2          # missed polls in a row, then answers: maybe power-cycled
@@ -725,7 +730,10 @@ class SerialLx200Mount:
         plan: dict[str, tuple[str, float, float]] = {}       # axis -> (direction, seconds, sign)
         for axis, delta in (("alt", d_alt), ("az", d_az)):
             speed = self._nudge_speed(axis, rate)
-            secs = min(abs(delta) / abs(speed), NUDGE_MAX_S)
+            aim = abs(delta)
+            if (axis, rate) not in self._nudge_rate and aim > NUDGE_CAUTIOUS_DEG:
+                aim *= NUDGE_FIRST_FRACTION
+            secs = min(aim / abs(speed), NUDGE_MAX_S)
             if secs < NUDGE_MIN_S:
                 continue
             plus, minus = ("n", "s") if axis == "alt" else ("e", "w")

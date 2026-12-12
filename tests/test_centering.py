@@ -572,6 +572,122 @@ class CenteringTests(unittest.TestCase):
         msgs = [e["msg"] for e in ctl.events]
         self.assertTrue(any("not solved" in m and "another star" in m for m in msgs), msgs)
 
+    def _align_one_star(self):
+        """Runs an alignment that offers one star; returns (the answer for it, controller)."""
+        answers = []
+
+        async def align(method, progress, at_star):
+            answers.append(await at_star("Ctr. CAPELLA Press ENTER"))
+            return "Alignment Successful"
+        self.mount.align = align
+
+        async def scenario():
+            ctl = self.make_controller()
+            self.assertIsNone(ctl.align())
+            await self.finish(ctl)
+            return ctl
+        ctl = asyncio.run(scenario())
+        return answers, ctl
+
+    def test_align_does_not_take_a_star_that_stops_solving_after_a_nudge(self):
+        # 2026-12-11: a nudge overshot into the trees, the next solves found no stars, and
+        # ENTER taught the handset a star ~15 deg from where the scope pointed.
+        _, nudges = self._nudgeable_mount()
+        real_solve, calls = self.solver.solve, []
+
+        async def solve(path, hint):
+            calls.append(hint)
+            if len(calls) == 1:
+                return await real_solve(path, hint)
+            raise SolveError("No solution found!")
+        self.solver.solve = solve
+        answers, ctl = self._align_one_star()
+        self.assertEqual(len(nudges), 1)
+        self.assertEqual(answers, [False])                    # another star, not ENTER
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("not solved after the nudge" in m and "another star" in m for m in msgs), msgs)
+
+    def test_align_ignores_a_solve_at_the_wrong_image_scale(self):
+        # ASTAP once matched an SV905C frame at half its real scale and the nudges went astray.
+        _, nudges = self._nudgeable_mount()
+        self.cfg["optics"].update(focal_length_mm=100, pixel_size_um=3.75)   # really ~200 mm
+        answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [False])
+        self.assertEqual(nudges, [])
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("false match" in m for m in msgs), msgs)
+
+    def test_align_takes_a_star_at_the_right_image_scale(self):
+        _, nudges = self._nudgeable_mount()
+        self.cfg["optics"].update(focal_length_mm=200, pixel_size_um=3.75)   # 3.87"/px, as solved
+        answers, _ = self._align_one_star()
+        self.assertEqual(answers, [True])
+        self.assertGreaterEqual(len(nudges), 1)
+
+    def test_align_asks_for_another_star_when_centering_stops_far_off(self):
+        _, nudges = self._nudgeable_mount()
+
+        async def stuck(d_alt, d_az):                         # the handset won't move
+            nudges.append((d_alt, d_az))
+            return 0.0, 0.0
+        self.mount.nudge_altaz = stuck
+        answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [False])                    # 2.5 deg off: not given to the handset
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("too far to tell the handset" in m for m in msgs), msgs)
+
+    def test_align_takes_a_star_close_enough_when_centering_stops(self):
+        star, _ = self._nudgeable_mount()
+        self.mount.error = (0.0, -0.3)                         # 0.3 deg off; tolerance much tighter
+
+        async def stuck(d_alt, d_az):
+            return 0.0, 0.0
+        self.mount.nudge_altaz = stuck
+        answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [True])
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("taking it as it is" in m for m in msgs), msgs)
+
+    def test_align_asks_for_another_star_when_nudges_keep_failing_far_off(self):
+        self._nudgeable_mount()
+        tries = []
+
+        async def broken(d_alt, d_az):
+            tries.append((d_alt, d_az))
+            raise DeviceError("the handset didn't move for a nudge at MAX")
+        self.mount.nudge_altaz = broken
+        answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [False])                    # still 2.5 deg off
+        self.assertEqual(len(tries), 2)                       # solved again between, then gave up
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("solving again to see where it points" in m for m in msgs), msgs)
+        self.assertTrue(any("couldn't nudge" in m and "another star" in m for m in msgs), msgs)
+
+    def test_align_solves_again_after_a_failed_nudge_and_carries_on(self):
+        star, nudges = self._nudgeable_mount()
+        working = self.mount.nudge_altaz
+
+        async def flaky(d_alt, d_az):                         # a missed reply, once
+            if not nudges:
+                nudges.append(None)
+                raise asyncio.TimeoutError()
+            return await working(d_alt, d_az)
+        self.mount.nudge_altaz = flaky
+        answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [True])
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any(m.startswith("Alignment star 1: centered") for m in msgs), msgs)
+
+    def test_align_without_a_site_takes_only_a_close_star(self):
+        for error, answer in (((0.15, -1.5), False), ((0.0, -0.3), True)):
+            self._nudgeable_mount()
+            self.mount.error = error
+            self.mount.site = lambda: None
+            answers, ctl = self._align_one_star()
+            self.assertEqual(answers, [answer], error)
+            msgs = [e["msg"] for e in ctl.events]
+            self.assertTrue(any("site is unknown" in m for m in msgs), msgs)
+
     def test_align_does_not_nudge_an_equatorial_mount(self):
         _, nudges = self._nudgeable_mount()
         self.mount.altaz = False

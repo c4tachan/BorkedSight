@@ -68,6 +68,11 @@ JOG_RATE_MIN_S = 0.4
 SYNC_VERIFY_S = 6.0
 SYNC_VERIFY_DEG = 1.0
 SYNC_SCALE_TOLERANCE = 0.1
+# Handset alignment: a solve whose image scale is this far off the configured optics is a
+# false match (ASTAP once matched at half scale), and a star still this far off when the
+# centering gives up isn't given to the handset: another star is asked for instead.
+ALIGN_SCALE_TOLERANCE = 0.25
+ALIGN_ACCEPT_DEG = 1.0
 
 UNSET_HELP = "the mount reports no position (RA 0, Dec 0): align it, or use Solve here"
 
@@ -677,7 +682,8 @@ class Controller:
 
         async def at_star(text: str) -> bool:
             """Solve at an alignment star and nudge it onto the boresight (the handset's own
-            idea of the star is where it slewed to). False: no solve, so ask for another star."""
+            idea of the star is where it slewed to). False: ask the handset for another star
+            (no solve, or still too far off to give the handset)."""
             nonlocal stars
             stars += 1
             try:
@@ -689,18 +695,35 @@ class Controller:
                                                        else "asking the handset for another star"))
             return ok
 
+        def accept(off: float, why: str) -> bool:
+            """Centering stopped short: ENTER only if the star is close enough that the
+            handset learns little error; otherwise ask it for another star."""
+            if off <= ALIGN_ACCEPT_DEG:
+                self.event(f"Alignment star {stars}: {why}; taking it as it is", logging.WARNING)
+                return True
+            self.event(f"Alignment star {stars}: {why}; {off:.1f} deg off is too far to tell the "
+                       f"handset, so asking it for another star", logging.WARNING)
+            return False
+
         async def center_star(text: str) -> bool:
             star = self.mount.position()
+            nudge_failed = False
             for i in range(1, max_iter + 1):
                 self._set("aligning", f"star {stars}: solving" + (f" ({i}/{max_iter})" if center else ""),
                           "solving")
                 try:
                     m = await self._measure(allow_lost=True)
+                    scale = self._scale_error(m)
+                    if scale is not None and scale > ALIGN_SCALE_TOLERANCE:
+                        raise SolveError(f"the image scale is {scale * 100:.0f}% off the configured "
+                                         f"optics, so it's a false match")
                 except (SolveError, RuntimeError, OSError, asyncio.TimeoutError) as e:
-                    if i > 1:      # solved here before (a passing cloud?): keep the nudges made
-                        self.event(f"Alignment star {stars}: not solved again ({e}); taking it as "
-                                   f"it is", logging.WARNING)
-                        return True
+                    if i > 1:
+                        # After a nudge nobody knows where the scope points (into the trees?):
+                        # ENTER here would give the handset a star far from where it is.
+                        self.event(f"Alignment star {stars}: not solved after the nudge ({e}); "
+                                   f"asking the handset for another star", logging.WARNING)
+                        return False
                     self.event(f"Alignment star {stars}: not solved ({e}); asking the handset for "
                                f"another star", logging.WARNING)
                     return False
@@ -721,22 +744,26 @@ class Controller:
                     break
                 site = self.mount.site()
                 if site is None:
-                    self.event(f"Alignment star {stars}: the site is unknown, so it can't be centered")
-                    return True
+                    return accept(off, "the site is unknown, so it can't be centered")
                 a_alt, a_az = alt_az(*m.actual, *site)
                 t_alt, t_az = alt_az(*star, *site)
                 self._set("aligning", f"star {stars}: {off * 60:.1f}' off; nudging it to the center", "moving")
                 try:
                     await self.mount.nudge_altaz(t_alt - a_alt, (t_az - a_az + 180.0) % 360.0 - 180.0)
                 except (RuntimeError, OSError, asyncio.TimeoutError) as e:
-                    self.event(f"Alignment star {stars}: couldn't nudge the scope ({e}); taking it "
-                               f"as it is", logging.WARNING)
-                    return True
+                    self._last_motion = time.monotonic()
+                    if nudge_failed:           # twice in a row: it won't move from here
+                        return accept(off, f"couldn't nudge the scope ({e})")
+                    # It may have moved some way all the same: solve again to see where it is.
+                    nudge_failed = True
+                    self.event(f"Alignment star {stars}: couldn't nudge the scope ({e}); solving "
+                               f"again to see where it points", logging.WARNING)
+                    await asyncio.sleep(settle)
+                    continue
+                nudge_failed = False
                 self._last_motion = time.monotonic()
                 await asyncio.sleep(settle)
-            self.event(f"Alignment star {stars}: still {off * 3600:.0f}\" off after {max_iter} "
-                       f"solves; taking it as it is", logging.WARNING)
-            return True
+            return accept(off, f"still {off * 3600:.0f}\" off after {max_iter} solves")
 
         final = await self.mount.align(method, progress, at_star if solve_stars else None)
         self.offsets.clear()
@@ -754,18 +781,24 @@ class Controller:
         off = separation_deg(*m.actual, *m.mount)
         self._set("aligned", f"handset aligned; {off:.2f} deg off where it thinks it points (corrected from now on)")
 
+    def _scale_error(self, m: Measurement) -> float | None:
+        """How far the solve's field of view is from the configured optics' (0.5 = 50%),
+        or None if the optics don't say."""
+        header, _ = read_fits_header_bytes(m.fits)
+        fov = image_fov_deg(header, self.cfg["optics"])
+        if not fov or not m.height:
+            return None
+        return abs(m.wcs.pixel_scale_arcsec * m.height / 3600.0 / fov - 1)
+
     def _sync_blocker(self, m: Measurement) -> str | None:
         """Why a lost mount shouldn't be synced to this solve, or None if it's believable."""
         if not self.mount.is_connected():
             return "it isn't connected"
         if self.mount.is_slewing():
             return "it is moving"
-        header, _ = read_fits_header_bytes(m.fits)
-        fov = image_fov_deg(header, self.cfg["optics"])
-        if fov:
-            ratio = m.wcs.pixel_scale_arcsec * m.height / 3600.0 / fov
-            if abs(ratio - 1) > SYNC_SCALE_TOLERANCE:
-                return f"the image scale is {abs(ratio - 1) * 100:.0f}% off the configured optics"
+        scale = self._scale_error(m)
+        if scale is not None and scale > SYNC_SCALE_TOLERANCE:
+            return f"the image scale is {scale * 100:.0f}% off the configured optics"
         site = self.mount.site()
         if site is None:
             return "its site is unknown"

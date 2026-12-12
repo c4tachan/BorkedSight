@@ -51,8 +51,9 @@ DEFAULTS: dict = {
         # "Align handset" on the web page (serial handsets only): runs the handset's own
         # Setup > Align > align_method. At each star it plate-solves (align_solve_stars) and, with
         # align_center_stars, nudges the star onto the boresight (centering.tolerance_arcsec, at
-        # most align_center_iterations solves) before pressing ENTER; if a solve fails it asks
-        # the handset for another star. Without solving, it presses ENTER where the handset stops.
+        # most align_center_iterations solves) before pressing ENTER; if a solve fails (also
+        # after a nudge) or the star is still over 1 deg off, it asks the handset for another
+        # star. Without solving, it presses ENTER where the handset stops.
         "align_method": "Easy",
         "align_solve_stars": True,
         "align_center_stars": True,
