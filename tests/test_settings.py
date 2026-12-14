@@ -128,6 +128,20 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(self.store.restart_needed())
         self.assertEqual(load_config(str(self.path))["optics"]["focal_length_mm"], 162.0)
 
+    def test_value_only_the_file_can_set_survives_saving_the_page(self):
+        # A camera driver the page's list doesn't have, set in config.json by hand
+        self.write({"camera": {"driver": "indi_toupcam_ccd"}, "data_dir": str(self.dir / "data")})
+        values = self.store.describe()["values"]
+        self.assertEqual(values["camera.driver"], "indi_toupcam_ccd")
+        values["camera.exposure_s"] = "3"
+        self.store.save(values)
+        self.assertEqual(self.read()["camera"], {"driver": "indi_toupcam_ccd", "exposure_s": 3.0})
+        # ...and a profile saved from it loads, but the page can't name a new one
+        self.store.save_profile("Toupcam", values)
+        self.assertEqual(self.store.profile_values("Toupcam")["camera.driver"], "indi_toupcam_ccd")
+        with self.assertRaises(ValueError):
+            self.store.save({"camera.driver": "indi_other_ccd"})
+
     def test_bad_values_save_nothing(self):
         before = self.path.read_text(encoding="utf-8")
         with self.assertRaises(ValueError) as e:

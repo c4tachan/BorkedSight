@@ -128,6 +128,63 @@ class DriverManagerTest(unittest.TestCase):
             self.assertEqual(self.written(), "")       # once is enough
         self.run_manager(m, steps)
 
+    def test_imaging_camera_in_the_servers_own_list_is_left_running(self):
+        # DRIVERS lists the imaging camera that Ekos uses through this indiserver
+        self.listen()
+        add_device(self.client, "ZWO CCD ASI2600MC", "indi_asi_ccd")
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_svbony_ccd\nstart indi_svbony_ccd\n")
+        self.run_manager(m, steps)
+        self.assertEqual(Path(self.fifo).with_name("started").read_text(), "indi_svbony_ccd\n")
+
+    def test_driver_started_for_the_camera_chosen_before_is_stopped(self):
+        self.listen()
+        Path(self.fifo).with_name("started").write_text("indi_svbony_ccd\n")
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
+        m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_svbony_ccd\n"
+                             "stop indi_asi_ccd\nstart indi_asi_ccd\n")
+        self.run_manager(m, steps)
+        self.assertEqual(Path(self.fifo).with_name("started").read_text(),
+                         "indi_svbony_ccd\nindi_asi_ccd\n")
+
+    def test_pi_camera_driver_that_shows_up_late_is_stopped(self):
+        # indi_pylibcamera can take longer than SETTLE_S to define its device
+        self.listen()
+        m = DriverManager(self.client, "indi_libcamera_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_libcamera_ccd\nstart indi_libcamera_ccd\n")
+            add_device(self.client, "pylibcamera Main", "/opt/indi_pylibcamera/bin/indi_pylibcamera")
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.written(), "stop indi_pylibcamera\n")
+            await asyncio.sleep(0.1)
+            self.assertNotIn("indi_pylibcamera", self.written())    # once
+        self.run_manager(m, steps)
+
+    def test_status_while_the_drivers_settle(self):
+        with mock.patch.object(drivers, "SETTLE_S", 5.0):
+            m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+
+            async def steps():
+                await asyncio.sleep(0.05)
+                self.assertIn("connected", m.status()["state"])
+            self.run_manager(m, steps)
+
+    def test_box_named_by_its_own_address_is_local(self):
+        for host in ("127.0.1.1", drivers.socket.gethostname()):
+            self.client.host = host
+            self.assertEqual(DriverManager(self.client, "indi_svbony_ccd", self.fifo).fifo, self.fifo, host)
+        self.client.host = "192.0.2.1"
+        self.assertIsNone(DriverManager(self.client, "indi_svbony_ccd", self.fifo).fifo)
+
     def test_other_camera_kept_while_the_chosen_one_cant_start(self):
         self.listen()
         add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")

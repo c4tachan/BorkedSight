@@ -116,6 +116,10 @@ class ConfigStore:
                 continue
             if field["locked"]:
                 continue
+            if value == get_path(base, path, _MISSING):
+                # Unchanged: a value only the file can set (a camera driver the page's list
+                # doesn't have) survives saving the page
+                continue
             try:
                 value = check_value(field, value)
             except ValueError as e:
@@ -185,9 +189,11 @@ class ConfigStore:
         """A profile's settings, as the page's form shows them (checked first)."""
         eff = _effective(self._with_locked(self.read_profile(name), self.read_file()))
         values = {f["path"]: get_path(eff, f["path"]) for f in FIELDS}
+        current = _effective(self.read_file())
         errors = []
         for f in FIELDS:
-            if not f["locked"]:
+            # A value the config file has too was set there, so saving the page keeps it
+            if not f["locked"] and values[f["path"]] != get_path(current, f["path"]):
                 try:
                     check_value(f, values[f["path"]])
                 except ValueError as e:

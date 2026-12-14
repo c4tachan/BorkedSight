@@ -663,6 +663,25 @@ class CenteringTests(unittest.TestCase):
         self.assertTrue(any("solving again to see where it points" in m for m in msgs), msgs)
         self.assertTrue(any("couldn't nudge" in m and "another star" in m for m in msgs), msgs)
 
+    def test_align_judges_a_second_failed_nudge_by_where_the_scope_stopped(self):
+        # A nudge that times out may have moved the scope all the same: the star close
+        # before it isn't given to the handset without solving where the scope went.
+        self._nudgeable_mount()
+        self.mount.error = (0.0, -0.3)                         # close enough to take as it is
+        working, tries = self.mount.nudge_altaz, []
+
+        async def runaway(d_alt, d_az):
+            tries.append((d_alt, d_az))
+            if len(tries) == 2:                                # moved 5 deg, then no reply
+                await working(0.0, 5.0)
+            raise asyncio.TimeoutError()
+        self.mount.nudge_altaz = runaway
+        answers, ctl = self._align_one_star()
+        self.assertEqual(len(tries), 2)
+        self.assertEqual(answers, [False])
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("couldn't nudge" in m and "too far" in m for m in msgs), msgs)
+
     def test_align_solves_again_after_a_failed_nudge_and_carries_on(self):
         star, nudges = self._nudgeable_mount()
         working = self.mount.nudge_altaz

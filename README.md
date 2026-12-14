@@ -604,7 +604,10 @@ camera under **Settings → Guide camera → Camera** and press **Save + restart
 nothing else to change:
 
 * BorkedSight starts that camera's INDI driver and uses its camera, found without a device
-  name. It also stops the other listed cameras' drivers, if they're running.
+  name. When you change the camera, it stops the driver it started for the old one. A
+  camera driver in the INDI server's own list (an imaging camera Ekos uses through this
+  server) is left running, except a second Raspberry Pi camera driver, since only one can
+  open the camera.
 * The choices are SVBONY, ZWO ASI, QHY, Player One, the Raspberry Pi camera
   (`indi_libcamera_ccd`, which the Pi image includes; `indi_pylibcamera` if you've installed it)
   and the CCD simulator. The driver must be installed: `ls /usr/bin/indi_*` lists them.
@@ -619,8 +622,9 @@ nothing else to change:
 The driver is started through indiserver's control FIFO, `/run/borkedsight-indi/fifo`
 (`indiserver -f`), which `indiserver.service` creates. Boxes set up before December 2026
 don't have it: run the setup script again, which also keeps your `/etc/default/borkedsight-indi`.
-A camera driver listed there (like `indi_svbony_ccd` on older boxes) can stay. BorkedSight
-leaves it running if it's the camera chosen, and stops it if another camera is chosen.
+A camera driver listed there (like `indi_svbony_ccd` on older boxes) can stay: BorkedSight
+uses it if it's the camera chosen and otherwise ignores it. Take it out of the list to save
+the memory it uses when another camera is chosen.
 
 **Started by the INDI server** (what a config without `camera.driver` means; the Pi image and
 setup scripts choose SVBONY instead) is the choice for an INDI server BorkedSight didn't start,

@@ -230,7 +230,7 @@ FIELDS: list[dict] = [
 
     _field("camera.driver", "choice", "Camera",
            "BorkedSight starts this camera's INDI driver on the box's own INDI server, and stops "
-           "the other cameras' drivers. \"Started by the INDI server\": its driver list "
+           "the one it started for the camera chosen before. \"Started by the INDI server\": its driver list "
            "(/etc/default/borkedsight-indi) or Ekos starts it.",
            choices=[None, *CAMERA_DRIVERS], labels=["Started by the INDI server", *CAMERA_DRIVERS.values()]),
     _field("camera.device", "str", "Camera device",

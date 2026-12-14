@@ -5,11 +5,12 @@ fails the WPA2 handshake in hotspot mode and phones say the password is wrong, s
 profile must have pmf=1 (off), and running the script again must fix older profiles.
 """
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests.test_pi_boot_config import gnu_tools
 
 SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "pi" / "setup-pi.sh"
 
@@ -53,7 +54,7 @@ class HotspotProfileTest(unittest.TestCase):
         self.assertIsNotNone(m, "hotspot keyfile here-document not found")
         self.assertIn("pmf=1", section(m.group(1), "wifi-security"))
 
-    @unittest.skipUnless(shutil.which("sed"), "needs sed")
+    @unittest.skipUnless(gnu_tools(), "needs a POSIX shell and GNU sed (Linux or WSL)")
     def test_rerun_fixes_an_older_profile(self):
         m = re.search(r"^\s*sudo (sed -i '[^']*pmf=1' )\"\$NMFILE\"$", self.script, re.M)
         self.assertIsNotNone(m, "the line that adds pmf=1 to an existing profile is missing")

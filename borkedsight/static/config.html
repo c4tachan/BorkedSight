@@ -136,9 +136,13 @@ function control(f, v) {
   const id = idFor(f.path), dis = f.locked ? ' disabled' : '';
   if (f.kind === 'bool')
     return `<input type="checkbox" id="${id}"${v ? ' checked' : ''}${dis}>`;
-  if (f.kind === 'choice')
-    return `<select id="${id}"${dis}>` + f.choices.map(c =>
+  if (f.kind === 'choice') {
+    // A value set in the config file that the list doesn't have (a camera driver, say) is
+    // shown and kept, rather than silently replaced by the first choice
+    const cs = v === undefined || f.choices.includes(v) ? f.choices : [...f.choices, v];
+    return `<select id="${id}"${dis}>` + cs.map(c =>
       `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${esc(choiceLabel(f, c))}</option>`).join('') + '</select>';
+  }
   if (f.kind === 'json')
     return `<textarea id="${id}" rows="${show(v).length > 40 ? 3 : 1}" spellcheck="false"${dis}>${esc(show(v))}</textarea>`;
   const num = f.kind === 'int' || f.kind === 'float';
@@ -149,6 +153,7 @@ function control(f, v) {
 
 function choiceLabel(f, c) {
   const i = f.labels ? f.choices.indexOf(c) : -1;
+  if (!f.choices.includes(c)) return `${c} (set in the config file)`;
   return i >= 0 ? f.labels[i] : c === null ? '(none)' : String(c);
 }
 

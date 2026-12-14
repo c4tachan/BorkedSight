@@ -707,7 +707,8 @@ class Controller:
 
         async def center_star(text: str) -> bool:
             star = self.mount.position()
-            nudge_failed = False
+            nudge_failed = 0                   # failed nudges in a row
+            nudge_error = None
             for i in range(1, max_iter + 1):
                 self._set("aligning", f"star {stars}: solving" + (f" ({i}/{max_iter})" if center else ""),
                           "solving")
@@ -740,6 +741,8 @@ class Controller:
                 if off * 3600.0 <= self.tolerance_arcsec:
                     self.event(f"Alignment star {stars}: centered, {off * 3600:.0f}\" off")
                     return True
+                if nudge_failed >= 2:          # it won't move from here: judged where it is now
+                    return accept(off, f"couldn't nudge the scope ({nudge_error})")
                 if i == max_iter:
                     break
                 site = self.mount.site()
@@ -752,15 +755,15 @@ class Controller:
                     await self.mount.nudge_altaz(t_alt - a_alt, (t_az - a_az + 180.0) % 360.0 - 180.0)
                 except (RuntimeError, OSError, asyncio.TimeoutError) as e:
                     self._last_motion = time.monotonic()
-                    if nudge_failed:           # twice in a row: it won't move from here
-                        return accept(off, f"couldn't nudge the scope ({e})")
-                    # It may have moved some way all the same: solve again to see where it is.
-                    nudge_failed = True
+                    # It may have moved some way all the same: solve again to see where it is
+                    # before deciding anything, also after a second failure in a row.
+                    nudge_failed += 1
+                    nudge_error = e
                     self.event(f"Alignment star {stars}: couldn't nudge the scope ({e}); solving "
                                f"again to see where it points", logging.WARNING)
                     await asyncio.sleep(settle)
                     continue
-                nudge_failed = False
+                nudge_failed = 0
                 self._last_motion = time.monotonic()
                 await asyncio.sleep(settle)
             return accept(off, f"still {off * 3600:.0f}\" off after {max_iter} solves")
