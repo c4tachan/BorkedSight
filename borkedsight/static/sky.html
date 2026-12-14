@@ -56,11 +56,15 @@
 <body class="night">
 <script>   // before anything is drawn, so a night-mode page never flashes bright
   try { if (localStorage.getItem('bs.skymode') === 'normal') document.body.classList.remove('night'); } catch (e) {}
+  // The control page used to be at the box's address, with its tab after a #: /#log and the
+  // like (bookmarks, older pages) go to that tab at its new address. This page has no #.
+  const CONTROL_PATHS = ['/control', '/index.html'];
+  if (location.pathname === '/' && location.hash.length > 1) location.replace('/control' + location.hash);
 </script>
 <canvas id="stel"></canvas>
 
 <div class="bar" id="topbar">
-  <a class="nav" id="back" href="/#control">◀ Control</a>
+  <a class="nav" id="back" href="/control#control">◀ Control</a>
   <a class="nav" href="/config" title="Settings: eyepieces, field circles, mount…">⚙</a>
   <input id="q" type="search" placeholder="Search: M31, NGC 7000, Vega, Jupiter…" autocomplete="off" enterkeyhint="search">
   <button id="night" class="quiet" title="Switch between normal and red night-vision view">Night</button>
@@ -410,17 +414,17 @@ $('calib').onclick = () => {
     api('calibrate', targetArgs(t));
 };
 // Back to the control page, on the tab it was left on if that's where this page was opened
-// from (its tabs are in the address: /#goto, /#log ...).
+// from (its tabs are in the address: /control#goto, /control#log ...).
 $('back').onclick = e => {
   try {
     const from = new URL(document.referrer);
-    if (from.origin === location.origin && from.pathname === '/' && history.length > 1) {
+    if (from.origin === location.origin && CONTROL_PATHS.includes(from.pathname) && history.length > 1) {
       e.preventDefault();
       history.back();
     }
   } catch (err) {}
 };
-const openLog = () => { location.href = '/#log'; };
+const openLog = () => { location.href = '/control#log'; };
 $('state').onclick = openLog;
 $('state').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLog(); } };
 $('clear').onclick = () => { if (stel) stel.core.selection = 0; };
