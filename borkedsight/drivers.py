@@ -159,6 +159,7 @@ class DriverManager:
         self.handover: tuple[str, float] | None = None   # (Pi camera driver stopped, wait until)
         self.handed_over = False    # the chosen Pi camera driver was stopped before its restart
         self.last_note = None       # with no driver chosen: the last thing logged
+        self.connected_at = 0.0
         self.valid = self.driver is None or (isinstance(self.driver, str)
                                              and bool(DRIVER_NAME.fullmatch(self.driver)))
         if not self.valid:
@@ -198,7 +199,8 @@ class DriverManager:
     async def run(self) -> None:
         """Keep the chosen camera's driver running on the INDI server. With none chosen,
         only stop the ones BorkedSight started for an earlier choice."""
-        if not self.valid or (self.driver is None and not self.can_start()):
+        # With none chosen, only BorkedSight's own INDI server matters; its FIFO may come later
+        if not self.valid or (self.driver is None and self.fifo is None):
             return
         connection = None
         settled_at = next_try = 0.0
@@ -211,6 +213,7 @@ class DriverManager:
             if self.indi.connections != connection:     # a new connection: maybe a new server
                 connection = self.indi.connections
                 settled_at = next_try = now + SETTLE_S
+                self.connected_at = now
                 self.starts, self.stopped = 0, set()
                 if self.driver is not None:
                     self._set("connected; looking at the INDI server's drivers")
@@ -241,12 +244,14 @@ class DriverManager:
         age = self._age(self.driver) if self.can_start() else None
         # Longer after each restart that brought no device: some drivers are just slow
         startup = min(STARTUP_S * 2 ** max(self.starts - 1, 0), STARTUP_MAX_S)
-        if age is not None and age < startup:
-            # Running but still starting up (indi_pylibcamera can take a while, also from the
-            # INDI server's own list): a restart now would only kill it
+        # Running but still starting up (indi_pylibcamera can take a while, also from the
+        # INDI server's own list), or just reconnected to and slow to define its devices
+        # again: a restart now would only kill it
+        wait = 0.0 if age is None else max(startup - age, STARTUP_S - (now - self.connected_at))
+        if wait > 0:
             if self.starts == 0:        # after a restart the state says no camera was found
                 self._set("starting")
-            return now + startup - age
+            return now + wait
         if age is not None and self.driver in PI_CAMERA_DRIVERS and not self.handed_over \
                 and self._installed(self.driver):
             # Stop it first and start it once it has let go of the camera, or the new copy

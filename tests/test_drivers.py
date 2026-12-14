@@ -86,7 +86,8 @@ class DriverManagerTest(unittest.TestCase):
         self.reader = None
         self.client = IndiClient()
         self.client.connected, self.client.connections = True, 1
-        for name, value in (("SETTLE_S", 0.05), ("POLL_S", 0.01), ("RETRY_S", (0.2, 0.4))):
+        for name, value in (("SETTLE_S", 0.05), ("POLL_S", 0.01), ("RETRY_S", (0.2, 0.4)),
+                            ("STARTUP_S", 0.3)):
             p = mock.patch.object(drivers, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -287,6 +288,38 @@ class DriverManagerTest(unittest.TestCase):
             self.assertIn("stop indi_asi_ccd\n", self.written())
         self.run_manager(m, steps)
 
+    def test_running_driver_slow_to_show_after_a_reconnect_is_left_alone(self):
+        # BorkedSight restarted: the driver has run for hours but is slow to answer
+        self.listen()
+        self.since["indi_asi_ccd"] = time.monotonic() - 3600
+        m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.2)                    # settled, inside STARTUP_S of connecting
+            self.assertEqual(self.written(), "")
+            add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+            await asyncio.sleep(0.3)
+            self.assertEqual(self.written(), "")
+            self.assertEqual(m.status()["state"], "running (ZWO CCD ASI120MM)")
+        self.run_manager(m, steps)
+
+    def test_none_chosen_waits_for_the_fifo(self):
+        fifo = self.fifo + ".later"
+        self.started_file().write_text("indi_asi_ccd\n")
+        add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+        m = DriverManager(self.client, None, fifo)
+
+        async def steps():
+            await asyncio.sleep(0.1)
+            os.mkfifo(fifo, 0o600)                      # indiserver (re)started
+            reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                await asyncio.sleep(0.1)
+                self.assertEqual(os.read(reader, 1000), b"stop indi_asi_ccd\n")
+            finally:
+                os.close(reader)
+        self.run_manager(m, steps)
+
     def test_status_while_the_drivers_settle(self):
         with mock.patch.object(drivers, "SETTLE_S", 5.0):
             m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
@@ -416,7 +449,7 @@ class DriverManagerTest(unittest.TestCase):
         self.own = {"indi_svbony_ccd": "/usr/bin/indi_svbony_ccd"}
         self.since["indi_svbony_ccd"] = time.monotonic() - drivers.STARTUP_S - 1
         m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
-        self.run_manager(m, lambda: asyncio.sleep(0.1))
+        self.run_manager(m, lambda: asyncio.sleep(0.45))
         self.assertEqual(self.written(), "stop /usr/bin/indi_svbony_ccd\nstart /usr/bin/indi_svbony_ccd\n")
         self.assertFalse(self.started_file().exists())
 
@@ -426,7 +459,7 @@ class DriverManagerTest(unittest.TestCase):
         m = DriverManager(self.client, "indi_libcamera_ccd", self.fifo)
 
         async def steps():
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.45)
             self.assertEqual(self.written(), "stop indi_libcamera_ccd\n")
             self.assertIn("let go of the camera", m.status()["state"])
             del self.since["indi_libcamera_ccd"]                       # gone
@@ -437,21 +470,20 @@ class DriverManagerTest(unittest.TestCase):
     def test_slow_driver_gets_longer_after_each_restart(self):
         self.listen()
         m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
-        with mock.patch.object(drivers, "STARTUP_S", 0.3):
 
-            async def steps():
-                await asyncio.sleep(0.1)                # not running: started
-                self.assertEqual(self.written().count("start"), 1)
-                self.since["indi_asi_ccd"] = time.monotonic()
-                await asyncio.sleep(0.45)               # 0.3 s old, no device: restarted
-                self.assertEqual(self.written().count("start"), 1)
-                self.since["indi_asi_ccd"] = time.monotonic()
-                await asyncio.sleep(0.45)               # now given 0.6 s
-                self.assertEqual(self.written(), "")
-                self.assertIn("no camera found yet", m.status()["state"])     # not "starting"
-                await asyncio.sleep(0.3)
-                self.assertEqual(self.written().count("start"), 1)
-            self.run_manager(m, steps)
+        async def steps():                              # STARTUP_S is 0.3 s here
+            await asyncio.sleep(0.1)                    # not running: started
+            self.assertEqual(self.written().count("start"), 1)
+            self.since["indi_asi_ccd"] = time.monotonic()
+            await asyncio.sleep(0.45)                   # 0.3 s old, no device: restarted
+            self.assertEqual(self.written().count("start"), 1)
+            self.since["indi_asi_ccd"] = time.monotonic()
+            await asyncio.sleep(0.45)                   # now given 0.6 s
+            self.assertEqual(self.written(), "")
+            self.assertIn("no camera found yet", m.status()["state"])     # not "starting"
+            await asyncio.sleep(0.3)
+            self.assertEqual(self.written().count("start"), 1)
+        self.run_manager(m, steps)
 
     def test_new_pi_camera_driver_waits_for_the_old_one_to_let_go(self):
         self.listen()

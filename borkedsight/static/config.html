@@ -175,10 +175,13 @@ function renderForm(values) {
   // A device name is the old camera's: the new kind of camera is found without one. Not
   // for "Started by the INDI server", where the name may be what picks the guide camera.
   const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
-  if (camera && device)
+  if (camera && device) {
+    const loaded = device.value;
     camera.addEventListener('change', () => {
-      if (JSON.parse(camera.value) !== null) { device.value = ''; changed(); }
+      device.value = JSON.parse(camera.value) === null ? loaded : '';
+      changed();
     });
+  }
   changed();
 }
 
