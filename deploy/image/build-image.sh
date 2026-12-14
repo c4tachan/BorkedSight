@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build a ready-to-flash BorkedSight image from the official Raspberry Pi OS Lite (64-bit)
 # image: INDI and drivers built from source, ASTAP and the D05 star database, BorkedSight
-# in /opt/borkedsight running as the system user _borkedsight, and everything from
-# deploy/pi/setup-pi.sh (GPS, status screen, hotspot).
+# in /opt/borkedsight running as the system user _borkedsight, everything from
+# deploy/pi/setup-pi.sh (GPS, status screen, hotspot), and the web page's planetarium.
 #
 # Runs as root on 64-bit ARM Linux (GitHub's ubuntu-24.04-arm runners), from a git
 # checkout. On an x86 machine it would need qemu-user-static and take many hours.
@@ -12,12 +12,18 @@
 # BASE_URL=... picks another Raspberry Pi OS image (an .img.xz with a .sha256 next to it).
 # INDI_VERSION and INDI_DRIVERS are passed to deploy/pi/build-indi.sh.
 # INDI_CACHE=file.tar.gz reuses (or saves) the INDI build; see build-indi.sh.
+# PLANETARIUM_TARBALL=planetarium.tar.gz (from the Planetarium workflow or
+# tools/install-planetarium.sh) puts the planetarium in the image, without the sky photos
+# (they're the survey's, not ours to pass on). Without it the image has no planetarium.
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-borkedsight-pi-arm64}
 BASE_URL=${BASE_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64_latest}
 GROW_MB=${GROW_MB:-1536}            # room for what gets installed (INDI builds outside the image)
 SVC_USER=_borkedsight
+SVC_HOME=/var/lib/borkedsight
+SVC_DATA=$SVC_HOME/.local/share/borkedsight     # BorkedSight's default data_dir for that user
+PLANETARIUM_TARBALL=${PLANETARIUM_TARBALL:-}
 OUTDIR=$(pwd)
 WORK=$OUTDIR/image-work
 MNT=$WORK/root
@@ -25,6 +31,10 @@ MNT=$WORK/root
 say() { printf '\n==== %s\n' "$*"; }
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 [ "$(uname -m)" = aarch64 ] || { echo "needs a 64-bit ARM machine (got $(uname -m))" >&2; exit 1; }
+if [ -n "$PLANETARIUM_TARBALL" ]; then
+    [ -s "$PLANETARIUM_TARBALL" ] || { echo "PLANETARIUM_TARBALL: no such file: $PLANETARIUM_TARBALL" >&2; exit 1; }
+    PLANETARIUM_TARBALL=$(cd "$(dirname "$PLANETARIUM_TARBALL")" && pwd)/$(basename "$PLANETARIUM_TARBALL")
+fi
 
 LOOP=
 cleanup() {
@@ -99,11 +109,12 @@ git -c safe.directory="$REPO" -C "$REPO" describe --tags --always > "$MNT/opt/bo
 
 say "Inside the image"
 if [ -n "${INDI_CACHE:-}" ] && [ -s "$INDI_CACHE" ]; then cp "$INDI_CACHE" "$WORK/src/indi.tar.gz"; fi
+if [ -n "$PLANETARIUM_TARBALL" ]; then cp "$PLANETARIUM_TARBALL" "$WORK/src/planetarium.tar.gz"; fi
 cat > "$MNT/tmp/provision.sh" <<EOF
 #!/bin/sh
 set -eu
 export HOME=/root DEBIAN_FRONTEND=noninteractive
-id $SVC_USER >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/borkedsight \
+id $SVC_USER >/dev/null 2>&1 || useradd --system --create-home --home-dir $SVC_HOME \
     --shell /usr/sbin/nologin --comment "BorkedSight service" $SVC_USER
 cd /opt/borkedsight
 apt-get update -qq
@@ -111,6 +122,14 @@ apt-get install -y -q --no-install-recommends curl unzip ca-certificates
 REPLACE_DEBIAN_INDI=1 ${INDI_CACHE:+INDI_CACHE=/root/src/indi.tar.gz} sh deploy/pi/build-indi.sh
 SKIP_SVBONY=1 sh deploy/pi/install-thirdparty.sh
 BS_USER=$SVC_USER sh deploy/pi/setup-pi.sh
+if [ -s /root/src/planetarium.tar.gz ]; then
+    # Where BorkedSight looks by default, owned by the user it runs as.
+    install -d -o $SVC_USER -g $SVC_USER $SVC_HOME/.local $SVC_HOME/.local/share $SVC_DATA
+    TARBALL=/root/src/planetarium.tar.gz DSS_ORDER=0 sh tools/install-planetarium.sh $SVC_DATA/planetarium
+    chown -R $SVC_USER: $SVC_DATA/planetarium
+else
+    echo "No PLANETARIUM_TARBALL: the image has no planetarium"
+fi
 apt-get clean
 EOF
 chroot "$MNT" /bin/sh /tmp/provision.sh

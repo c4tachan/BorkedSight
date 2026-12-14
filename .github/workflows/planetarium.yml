@@ -5,19 +5,19 @@ name: Planetarium
 #   TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh <data_dir>/planetarium
 #
 # Manual run (Actions tab > Planetarium > Run workflow) and changes to the build script: the
-# tarball is a download on the run's page for 14 days. A version tag: it's attached to the
-# GitHub release for that tag (made by this workflow or the Raspberry Pi image's, whichever
-# finishes first).
+# tarball is a download on the run's page for 14 days. The Raspberry Pi image workflow runs
+# this too, to put the planetarium in the image; for a version tag it's also attached to the
+# GitHub release for that tag.
 on:
   workflow_dispatch:
     inputs:
       swe_commit:
         description: "Stellarium Web Engine commit (blank: the one tools/install-planetarium.sh pins)"
         required: false
+  workflow_call:           # from image.yml, which then downloads the "planetarium" artifact
   push:
-    tags: ["v*"]
     branches: ["**"]
-    paths:                 # branch pushes only when the build changed (tag pushes ignore paths)
+    paths:                 # only when the build changed
       - tools/install-planetarium.sh
       - .github/workflows/planetarium.yml
   pull_request:
@@ -49,7 +49,6 @@ jobs:
           ls -l planetarium.tar.gz >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v7
         with:
           name: planetarium

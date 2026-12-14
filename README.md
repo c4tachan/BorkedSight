@@ -182,6 +182,8 @@ everything below already installed:
 * ASTAP with the D05 star database
 * BorkedSight in `/opt/borkedsight`, running as the `_borkedsight` system user, plus the
   GPS, status screen and hotspot setup from `setup-pi.sh`
+* The web page's [planetarium](#planetarium), without its offline sky photos (phones with
+  internet load them online; see that section to keep a copy on the box)
 
 1. Download the release's `.rpi-imager-manifest` file and double-click it to open it in
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2.x (or in Imager: App
@@ -489,18 +491,29 @@ needed at the scope):
 sh tools/install-planetarium.sh            # builds it with Docker, into ~/.local/share/borkedsight/planetarium
 ```
 
+The [ready-made Raspberry Pi image](#ready-made-raspberry-pi-image) already has it, so
+there's nothing to install there.
+
 Building needs Docker and the internet, and is too much for a Pi Zero. Instead, download
 `planetarium.tar.gz` from a [release](https://github.com/c4tachan/BorkedSight/releases) (or
 build it on a PC), copy it to the box, and there run
 `TARBALL=planetarium.tar.gz sh tools/install-planetarium.sh <data_dir>/planetarium` as the
 user BorkedSight runs as. Until it's installed, the Sky page says how. The script also downloads the
 sky photos from Stellarium's server (about 50 MB; `DSS_ORDER=3` for 12 MB and less detail,
-`5` for 200 MB and more, `0` for none). They aren't in the tarball: they're the survey's, not
-ours to pass on. Run it again to finish an interrupted download.
+`5` for 200 MB and more, `0` for none). They aren't in the tarball or the Pi image: they're the
+survey's, not ours to pass on. Run it again to finish an interrupted download.
+
+To add the sky photos to a box that has the planetarium but not the photos (such as the Pi
+image), with the box on the internet:
+
+```bash
+sudo -u _borkedsight env PHOTOS_ONLY=1 sh /opt/borkedsight/tools/install-planetarium.sh \
+    /var/lib/borkedsight/.local/share/borkedsight/planetarium
+```
 
 The tarball is built by GitHub Actions ([planetarium.yml](.github/workflows/planetarium.yml)):
-for each version tag, and on demand (Actions > Planetarium > Run workflow, which can also
-build another engine commit).
+for each Raspberry Pi image (which installs it), so for each version tag, and on demand
+(Actions > Planetarium > Run workflow, which can also build another engine commit).
 
 The main scope's settings (Settings → Main scope) set up the field circles. Each eyepiece's
 true field is its apparent field × its focal length ÷ the telescope's focal length:
@@ -669,7 +682,7 @@ Gain and similar settings use the driver's property names. List them with
 | Phone can't join the BorkedSight hotspot: "check password" or "incorrect password", though it's right | Boxes set up before December 2026, including the v0.1.0-alpha.1 image, offer protected management frames, which the Pi's Wi-Fi chip can't handle in hotspot mode. Run `setup-pi.sh` again, or `sudo nmcli connection modify BorkedSight-Hotspot 802-11-wireless-security.pmf disable`, then reboot. On the phone, forget the network before trying again |
 | Settings page: "can't be written by the user BorkedSight runs as" | `sudo chown <service user> config.json` (`_borkedsight` on the Pi image) |
 | The web page isn't at `http://<box>/` | Port 80 couldn't be used: the log ("the web page uses port 8095 instead") says why, and the page is at `http://<box>:8095/` |
-| Planetarium: "isn't installed on this box" | Run `tools/install-planetarium.sh` (see [Planetarium](#planetarium)) |
+| Planetarium: "isn't installed on this box" | Run `tools/install-planetarium.sh` (see [Planetarium](#planetarium)). The v0.1.0-alpha.1 Pi image doesn't have it built in |
 | `stellarmate.local` doesn't resolve on the phone | Phones often don't support `.local` names; use the IP address (`stellarmate.lan` also works if the phone uses the router's DNS) |
 
 ## Development
