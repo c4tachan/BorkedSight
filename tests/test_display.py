@@ -19,7 +19,7 @@ from borkedsight.display import (Frame, Oled, Screen, StatusDisplay, WIDTH, _FON
 from borkedsight.solver import SolveError
 from tests.test_centering import SimCamera, SimMount, SimSolver
 
-ADDRESS = "IP 192.168.1.229"
+ADDRESS = "IP 10.42.0.1"
 
 
 class FakeBus:

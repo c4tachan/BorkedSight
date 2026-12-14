@@ -45,7 +45,7 @@ class FakeHandset(Transport):
         self.slew_polls = 0          # :D# answers "moving" this many more times
         self.pending = None          # where a slew ends up
         self.target_ra = self.target_dec = self.target_alt = self.target_az = None
-        self.lat, self.west = "+35*00", "080*52"
+        self.lat, self.west = "+40*00", "105*15"
         self.lx_offset = "+05.0"
         self.dst = False             # handset adds an hour to what it reports
         self.goto_reply = "0"
@@ -268,8 +268,8 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(format_ra(23.99999), "00:00:00")
         self.assertEqual(format_dec(-5.25), "-05*15:00")
         self.assertEqual(format_dec(91), "+90*00:00")
-        self.assertEqual(format_dm(35.0, 2, True), "+35*00")
-        self.assertEqual(format_dm(80.8667, 3, False), "080*52")
+        self.assertEqual(format_dm(40.0, 2, True), "+40*00")
+        self.assertEqual(format_dm(105.25, 3, False), "105*15")
         self.assertEqual(format_dm(359.995, 3, False), "000*00")     # not 360*00
 
     def test_reply_lengths(self):
@@ -287,8 +287,8 @@ class SerialMountTests(unittest.TestCase):
             self.assertTrue(m.is_connected())
             self.assertEqual(m.device, "Autostar 43Eg")
             lat, lon = m.site()
-            self.assertAlmostEqual(lat, 35.0)
-            self.assertAlmostEqual(lon, -80.8667, places=3)
+            self.assertAlmostEqual(lat, 40.0)
+            self.assertAlmostEqual(lon, -105.25, places=3)
             self.assertTrue(m.is_altaz())
             self.assertEqual(m.position(), (0.0, 0.0))
             self.assertTrue(m.position_unset())       # unaligned Autostar
@@ -363,9 +363,9 @@ class SerialMountTests(unittest.TestCase):
         async def go():
             m, h = make()
             await m.resolve()
-            self.assertTrue(await m.set_site(35.0, -80.8667))
-            self.assertIn("St+35*00", h.commands())
-            self.assertIn("Sg080*52", h.commands())
+            self.assertTrue(await m.set_site(40.0, -105.25))
+            self.assertIn("St+40*00", h.commands())
+            self.assertIn("Sg105*15", h.commands())
             utc = datetime(2026, 12, 6, 23, 50, 54, tzinfo=timezone.utc)
             self.assertTrue(await m.set_time(utc, -5.0))
             self.assertEqual(h.actions()[-4:], ["SG+05.0", "SL18:50:54", "SC12/06/26", "GG"])
