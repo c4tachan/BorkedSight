@@ -12,6 +12,7 @@ from datetime import datetime
 
 from .coords import (alt_az, format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
                      parse_sexagesimal)
+from .centering import APP_TARGET
 from .standalone import lx200_local_to_utc
 
 log = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ class Lx200Session:
             if self.pending_ra is None or self.pending_dec is None:
                 return "2No target#"
             ra, dec = self._from_client(self.pending_ra, self.pending_dec)
-            err = self.ctl.goto(ra, dec, label="app target")
+            err = self.ctl.goto(ra, dec, label=APP_TARGET)
             return "0" if not err else f"1{err}#"
         if cmd == "CM" or cmd == "CS":
             if self.pending_ra is not None and self.pending_dec is not None:

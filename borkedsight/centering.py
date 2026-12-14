@@ -76,6 +76,12 @@ ALIGN_ACCEPT_DEG = 1.0
 
 UNSET_HELP = "the mount reports no position (RA 0, Dec 0): align it, or use Solve here"
 
+# Goto labels that say where a target came from, not what it is: star-chart apps send only
+# coordinates, and so does the control page's Goto. The planetarium sends the object's name.
+APP_TARGET = "app target"
+MANUAL_TARGET = "manual"
+UNNAMED_TARGETS = ("", APP_TARGET, MANUAL_TARGET)
+
 
 @dataclass
 class Boresight:
@@ -124,7 +130,7 @@ class Controller:
         self.step = (0, 0)                  # centering iteration: (current, maximum)
         self.error_arcsec: float | None = None   # distance from the target at the last centering solve
         self.target: tuple[float, float] | None = None   # JNow
-        self.target_label = ""
+        self.target_label = ""          # its name, or where it came from (APP_TARGET...)
         self.offsets: dict[str, tuple[float, float]] = {}  # pier side -> (dRA h, dDec deg)
         self.last: dict | None = None
         # pier key -> (guide frame corners around the boresight, zenith position angle then)
@@ -290,6 +296,11 @@ class Controller:
         if alt < float(min_alt):
             return f"Object below horizon limit (alt {alt:.1f} deg)"
         return None
+
+    @property
+    def target_name(self) -> str:
+        """The target's name if it has one (from the planetarium), else ""."""
+        return "" if self.target is None or self.target_label in UNNAMED_TARGETS else self.target_label
 
     def goto(self, ra: float, dec: float, label: str = "", center: bool | None = None) -> str | None:
         """Start goto (+ centering). Returns an error string, or None if started."""

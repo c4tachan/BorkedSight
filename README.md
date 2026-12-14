@@ -275,7 +275,9 @@ unless set in `config.json`):
 
 A small OLED screen shows what BorkedSight is doing: slewing, centering (which iteration and
 step, and how far off the last solve was), solving, calibrating, focusing, centered, or failed
-and why. When idle it shows where the scope points and the box's IP address. It also says
+and why. A target picked on the [planetarium](#planetarium) shows by name while slewing,
+centering and once centered (a star-chart app sends only coordinates, so those show
+instead). When idle it shows where the scope points and the box's IP address. It also says
 when the drivers, mount or camera are missing, or the mount is parked or unaligned.
 
 It works with monochrome 128x32 and 128x64 screens:
