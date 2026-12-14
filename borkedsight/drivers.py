@@ -74,9 +74,22 @@ def _processes():
             yield pid, [a.decode(errors="replace") for a in raw.rstrip(b"\0").split(b"\0")]
 
 
-def process_age(driver: str) -> float | None:
-    """Seconds since the youngest process running `driver` started; None if none runs (or
-    there's no /proc to tell). indi_pylibcamera runs as "python3 .../indi_pylibcamera"."""
+def _parent(pid: str) -> str | None:
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("PPid:"):
+                    return line.split()[1]
+    except (OSError, IndexError):
+        pass
+    return None
+
+
+def process_age(driver: str, server: str | None = None) -> float | None:
+    """Seconds since the youngest process running `driver` started (only the INDI server's,
+    if its process id `server` is known: not another server's copy, or `strace indi_x`);
+    None if none runs, or there's no /proc to tell. indi_pylibcamera runs as
+    "python3 .../indi_pylibcamera"."""
     try:
         with open("/proc/uptime", encoding="ascii") as f:
             uptime = float(f.read().split()[0])
@@ -88,6 +101,8 @@ def process_age(driver: str) -> float | None:
         # [python3, (-u,) .../indi_pylibcamera]: a script's interpreter may come first
         if not any(os.path.basename(a) == driver for a in args[:3]):
             continue
+        if server is not None and _parent(pid) != server:
+            continue                    # indiserver runs its drivers as its children
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
                 fields = f.read().rsplit(")", 1)[1].split()
@@ -116,14 +131,20 @@ def indiserver_drivers(args: list[str]) -> dict[str, str]:
     return out
 
 
+def server_process(fifo: str) -> tuple[str, list[str]] | None:
+    """The process id and arguments of the INDI server using `fifo`; None if that can't be
+    told (no /proc, or the server's process can't be seen)."""
+    for pid, args in _processes():
+        if os.path.basename(args[0]) == "indiserver" and fifo in args:
+            return pid, args
+    return None
+
+
 def server_drivers(fifo: str) -> dict[str, str] | None:
     """The drivers the INDI server using `fifo` was started with (not through the FIFO), as
-    indiserver_drivers gives them; None if that can't be told (no /proc, or the server's
-    process can't be seen)."""
-    for _, args in _processes():
-        if os.path.basename(args[0]) == "indiserver" and fifo in args:
-            return indiserver_drivers(args)
-    return None
+    indiserver_drivers gives them; None if that can't be told."""
+    server = server_process(fifo)
+    return indiserver_drivers(server[1]) if server else None
 
 
 class DriverManager:
@@ -137,6 +158,7 @@ class DriverManager:
         self.stopped: set[str] = set()     # other drivers stopped on this connection
         self.handover: tuple[str, float] | None = None   # (Pi camera driver stopped, wait until)
         self.handed_over = False    # the chosen Pi camera driver was stopped before its restart
+        self.last_note = None       # with no driver chosen: the last thing logged
         self.valid = self.driver is None or (isinstance(self.driver, str)
                                              and bool(DRIVER_NAME.fullmatch(self.driver)))
         if not self.valid:
@@ -150,10 +172,17 @@ class DriverManager:
 
     def _set(self, state: str, level: int = logging.INFO) -> None:
         if self.driver is None:     # only stopping earlier choices' drivers: the state stays
-            log.log(level, "Camera drivers: %s", state)
+            if state != self.last_note:
+                log.log(level, "Camera drivers: %s", state)
+                self.last_note = state
         elif state != self.state:
             log.log(level, "Camera driver %s: %s", self.driver, state)
             self.state = state
+
+    def _age(self, driver: str) -> float | None:
+        """How long the INDI server's copy of `driver` has run (process_age)."""
+        server = server_process(self.fifo) if self.fifo else None
+        return process_age(driver, server[0] if server else None)
 
     def _installed(self, driver: str) -> bool:
         """Whether this box has the driver's program: on the PATH, or where the INDI server's
@@ -204,12 +233,12 @@ class DriverManager:
             return next_try
         if self.handover:
             other, until = self.handover
-            if now < until and process_age(other) is not None:
+            if now < until and self._age(other) is not None:
                 # Still holding the Pi camera: started now, the new driver couldn't open it
                 self._set(f"waiting for {other} to let go of the camera")
                 return now
             self.handover = None
-        age = process_age(self.driver) if self.can_start() else None
+        age = self._age(self.driver) if self.can_start() else None
         # Longer after each restart that brought no device: some drivers are just slow
         startup = min(STARTUP_S * 2 ** max(self.starts - 1, 0), STARTUP_MAX_S)
         if age is not None and age < startup:
@@ -279,7 +308,7 @@ class DriverManager:
                 self.stopped.add(other)         # otherwise tried again on the next look
                 if other in started:
                     self._forget_started(other)
-                if other in PI_CAMERA_DRIVERS:
+                if other in PI_CAMERA_DRIVERS and self.driver in PI_CAMERA_DRIVERS:
                     self.handover = (other, time.monotonic() + HANDOVER_S)
 
     def _spelling(self, driver: str) -> str:

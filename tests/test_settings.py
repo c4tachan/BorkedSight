@@ -139,6 +139,10 @@ class StoreTest(unittest.TestCase):
         # ...and a profile saved from it loads, but the page can't name a new one
         self.store.save_profile("Toupcam", values)
         self.assertEqual(self.store.profile_values("Toupcam")["camera.driver"], "indi_toupcam_ccd")
+        # ...also after the config file has moved on to another camera
+        self.store.save({"camera.driver": "indi_svbony_ccd"})
+        self.store.activate("Toupcam")
+        self.assertEqual(self.read()["camera"]["driver"], "indi_toupcam_ccd")
         with self.assertRaises(ValueError):
             self.store.save({"camera.driver": "indi_other_ccd"})
 

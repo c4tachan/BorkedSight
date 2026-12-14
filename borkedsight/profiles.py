@@ -16,8 +16,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from .config import (DEFAULTS, FIELD_BY_PATH, FIELDS, SECTIONS, _merge, check_value, get_path,
-                     load_config, set_path)
+from .config import (DEFAULTS, DRIVER_NAME, FIELD_BY_PATH, FIELDS, SECTIONS, _merge, check_value,
+                     get_path, load_config, set_path)
 
 _MISSING = object()
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,39}")
@@ -189,12 +189,14 @@ class ConfigStore:
         """A profile's settings, as the page's form shows them (checked first)."""
         eff = _effective(self._with_locked(self.read_profile(name), self.read_file()))
         values = {f["path"]: get_path(eff, f["path"]) for f in FIELDS}
-        current = _effective(self.read_file())
         errors = []
         for f in FIELDS:
-            # A value the config file has too was set there, so saving the page keeps it
-            if not f["locked"] and (not f.get("file_values")
-                                    or values[f["path"]] != get_path(current, f["path"])):
+            # A camera driver the page's list doesn't have came from a config file (saving the
+            # page keeps one unchanged): the profile keeps it too, if it's a driver's name
+            v = values[f["path"]]
+            if f.get("file_values") and isinstance(v, str) and DRIVER_NAME.fullmatch(v):
+                continue
+            if not f["locked"]:
                 try:
                     check_value(f, values[f["path"]])
                 except ValueError as e:

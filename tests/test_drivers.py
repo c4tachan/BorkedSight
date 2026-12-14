@@ -94,7 +94,7 @@ class DriverManagerTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.since = {}                 # driver -> when its process started (none: not running)
-        p = mock.patch.object(drivers, "process_age", lambda name: (
+        p = mock.patch.object(drivers, "process_age", lambda name, server=None: (
             time.monotonic() - self.since[name] if name in self.since else None))
         p.start()
         self.addCleanup(p.stop)
@@ -467,6 +467,26 @@ class DriverManagerTest(unittest.TestCase):
             remove_device(self.client, "pylibcamera Main")
             await asyncio.sleep(0.1)
             self.assertEqual(self.written(), "stop indi_libcamera_ccd\nstart indi_libcamera_ccd\n")
+        self.run_manager(m, steps)
+
+    def test_process_age_counts_only_the_servers_children(self):
+        if not os.path.exists("/proc/self/status"):
+            self.skipTest("needs /proc (Linux)")
+        with open("/proc/self/cmdline", "rb") as f:
+            me = os.path.basename(f.read().split(b"\0")[0].decode())
+        self.assertIsNotNone(REAL_PROCESS_AGE(me, str(os.getppid())))
+        self.assertIsNone(REAL_PROCESS_AGE(me, "999999999"))    # another server's copy
+
+    def test_usb_camera_does_not_wait_for_a_pi_camera_driver(self):
+        self.listen()
+        self.started_file().write_text("indi_pylibcamera\n")
+        self.since["indi_pylibcamera"] = time.monotonic() - 300      # slow to go
+        add_device(self.client, "pylibcamera Main", "/opt/indi_pylibcamera/bin/indi_pylibcamera")
+        m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.written(), "stop indi_pylibcamera\nstop indi_asi_ccd\nstart indi_asi_ccd\n")
         self.run_manager(m, steps)
 
     def test_process_age_finds_this_process(self):
