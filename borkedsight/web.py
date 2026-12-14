@@ -121,7 +121,12 @@ class WebServer:
             writer.close()
 
     async def _route(self, method: str, path: str, body: bytes):
-        if method == "GET" and path in ("/", "/index.html"):
+        # The box's address opens the planetarium, the page people use most; the control page
+        # is /control. Without the planetarium installed, the address opens the control page.
+        if method == "GET" and path == "/":
+            page = SKY_PAGE if self._engine_installed() else PAGE
+            return 200, "text/html; charset=utf-8", page.read_bytes()
+        if method == "GET" and path in ("/control", "/index.html"):
             return 200, "text/html; charset=utf-8", PAGE.read_bytes()
         if method == "GET" and path in ("/config", "/config.html"):
             return 200, "text/html; charset=utf-8", CONFIG_PAGE.read_bytes()
@@ -240,13 +245,16 @@ class WebServer:
     def _sky_info(self) -> dict:
         """What the planetarium page needs besides /api/status."""
         cfg = self.ctl.cfg.get("planetarium", {})
-        engine = self.sky_dir is not None and all((self.sky_dir / f).is_file() for f in ENGINE_FILES)
+        engine = self._engine_installed()
         return {"engine": engine,
                 "skydata": engine and (self.sky_dir / "skydata").is_dir(),
                 **scope_overlay(self.ctl.cfg),
                 "dss": self._dss_source(cfg),
                 "guide_fov": bool(cfg.get("guide_fov", True)),
                 "min_altitude_deg": self.ctl.cfg["mount"].get("min_altitude_deg")}
+
+    def _engine_installed(self) -> bool:
+        return self.sky_dir is not None and all((self.sky_dir / f).is_file() for f in ENGINE_FILES)
 
     def _dss_source(self, cfg: dict) -> str | None:
         """Where the page loads sky photos from: the box's copy, else online, else nowhere."""

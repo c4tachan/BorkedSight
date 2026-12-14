@@ -444,8 +444,11 @@ The web page is on the standard ports, so the address needs no port number:
 
 ## Planetarium
 
-**Sky** at the top of the web page (`http://<box>/sky`) is a full-screen star chart, drawn
-by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
+The box's address, `http://<box>/`, opens the planetarium: a full-screen star chart, drawn
+by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine). It's also
+at `http://<box>/sky` (**Sky** on the other pages). The control page, with its Goto,
+Calibrate, Camera and Log tabs, is at `http://<box>/control` (**◀ Control**). On a box
+without the planetarium installed, the box's address opens the control page.
 
 * Drag to look around, pinch to zoom, tap a star, planet or deep-sky object to select it.
   **Search** finds objects by name (Vega, Jupiter, M31, NGC 7000), offline.

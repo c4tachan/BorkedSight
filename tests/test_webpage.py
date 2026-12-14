@@ -10,7 +10,7 @@ import re
 import unittest
 from html.parser import HTMLParser
 
-from borkedsight.web import PAGE, SHARED_FILES, SKY_PAGE
+from borkedsight.web import CONFIG_PAGE, PAGE, SHARED_FILES, SKY_PAGE
 
 JOYSTICK = PAGE.with_name("joystick.js")
 
@@ -314,5 +314,13 @@ class SkyPageTest(unittest.TestCase):
         self.assertLess(search.index("motionOff();"), search.index("stel.pointAndLock("))
 
     def test_links_go_to_the_control_page_tabs(self):
-        self.assertEqual(self.page.by_id["back"]["attrs"]["href"], "/#control")
-        self.assertIn("location.href = '/#log'", self.script)
+        # The control page is at /control; the box's address opens this page (issue #14)
+        self.assertEqual(self.page.by_id["back"]["attrs"]["href"], "/control#control")
+        self.assertIn("location.href = '/control#log'", self.script)
+        self.assertIn("CONTROL_PATHS.includes(from.pathname)", self.script)
+        # Old /#tab links (bookmarks) now reach this page, which sends them on
+        self.assertIn("if (location.pathname === '/' && location.hash.length > 1) "
+                      "location.replace('/control' + location.hash);", SKY_PAGE.read_text(encoding="utf-8"))
+        config = CONFIG_PAGE.read_text(encoding="utf-8")
+        self.assertNotIn('href="/"', config)
+        self.assertIn('<a href="/control">Control</a><a href="/sky"', config)

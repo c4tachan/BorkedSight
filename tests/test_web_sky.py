@@ -16,7 +16,7 @@ from unittest import mock
 
 from borkedsight import tls, web
 from borkedsight.config import FIELD_BY_PATH, check_value, load_config
-from borkedsight.web import WebServer, scope_overlay
+from borkedsight.web import PAGE, SKY_PAGE, WebServer, scope_overlay
 
 
 class FakeMount:
@@ -77,6 +77,18 @@ class SkyServerTest(unittest.TestCase):
         _, _, info = self.call("GET", "/api/sky")
         self.assertTrue(info["engine"])
         self.assertTrue(info["skydata"])
+
+    def test_box_address_opens_the_planetarium_once_installed(self):
+        control = PAGE.read_bytes()
+        self.assertEqual(self.call("GET", "/")[2], control)     # nothing to show yet
+        self.install_engine()
+        status, ctype, page = self.call("GET", "/")
+        self.assertEqual((status, ctype), (200, "text/html; charset=utf-8"))
+        self.assertEqual(page, SKY_PAGE.read_bytes())
+        for path in ("/control", "/index.html"):
+            self.assertEqual(self.call("GET", path)[2], control, path)
+        self.web.sky_dir = None
+        self.assertEqual(self.call("GET", "/")[2], control)
 
     def test_shared_joystick_files(self):
         status, ctype, js = self.call("GET", "/joystick.js")
