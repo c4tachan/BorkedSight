@@ -136,9 +136,13 @@ function control(f, v) {
   const id = idFor(f.path), dis = f.locked ? ' disabled' : '';
   if (f.kind === 'bool')
     return `<input type="checkbox" id="${id}"${v ? ' checked' : ''}${dis}>`;
-  if (f.kind === 'choice')
-    return `<select id="${id}"${dis}>` + f.choices.map(c =>
-      `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${c === null ? '(none)' : esc(c)}</option>`).join('') + '</select>';
+  if (f.kind === 'choice') {
+    // A value set in the config file that the list doesn't have (a camera driver, say) is
+    // shown and kept, rather than silently replaced by the first choice
+    const cs = !f.file_values || v === undefined || f.choices.includes(v) ? f.choices : [...f.choices, v];
+    return `<select id="${id}"${dis}>` + cs.map(c =>
+      `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${esc(choiceLabel(f, c))}</option>`).join('') + '</select>';
+  }
   if (f.kind === 'json')
     return `<textarea id="${id}" rows="${show(v).length > 40 ? 3 : 1}" spellcheck="false"${dis}>${esc(show(v))}</textarea>`;
   const num = f.kind === 'int' || f.kind === 'float';
@@ -147,21 +151,60 @@ function control(f, v) {
     + ` value="${esc(show(v))}"${f.null ? ' placeholder="(none)"' : ''}${dis}>`;
 }
 
+function choiceLabel(f, c) {
+  const i = f.labels ? f.choices.indexOf(c) : -1;
+  if (!f.choices.includes(c)) return `${c} (set in the config file)`;
+  return i >= 0 ? f.labels[i] : c === null ? '(none)' : String(c);
+}
+
 function renderForm(values) {
   const groups = C.sections.map(s => ({ ...s, fields: C.fields.filter(f =>
     s.key ? f.path.startsWith(s.key + '.') : !f.path.includes('.')) }));
   $('form').innerHTML = groups.filter(g => g.fields.length).map(g => `<section><h2>${esc(g.title)}</h2>` +
     g.fields.map(f => {
       const v = values[f.path], d = C.defaults[f.path];
+      const dflt = f.kind === 'choice' ? choiceLabel(f, d) : show(d) || '(none)';
       const hint = [f.hint, f.locked ? 'Set in the config file.' : '',
-                    JSON.stringify(d) !== JSON.stringify(v) ? `Default: ${show(d) || '(none)'}` : ''].filter(Boolean).join(' ');
+                    JSON.stringify(d) !== JSON.stringify(v) ? `Default: ${dflt}` : ''].filter(Boolean).join(' ');
       const lbl = `<label for="${idFor(f.path)}">` + (f.kind === 'bool' ? control(f, v) : '') + esc(f.label) + '</label>';
       return `<div class="field${f.kind === 'bool' ? ' check' : ''}" data-path="${esc(f.path)}">${lbl}`
         + (f.kind === 'bool' ? '' : control(f, v)) + (hint ? `<p class="hint">${esc(hint)}</p>` : '') + '</div>';
     }).join('') + '</section>').join('');
   for (const el of $('form').querySelectorAll('input, select, textarea'))
     el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', changed);
+  // A device name is the old camera's: the new kind of camera is found without one. Back
+  // on the camera the form was filled with, or on "Started by the INDI server" (where the
+  // name may be what picks the guide camera), the name comes back.
+  const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
+  if (camera && device) {
+    rememberCamera();
+    camera.addEventListener('change', () => {
+      const back = camera.value === 'null' || camera.value === camera.dataset.loaded;
+      device.value = back ? camera.dataset.device : '';
+      changed();
+    });
+  }
   changed();
+}
+
+function rememberCamera() {
+  const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
+  if (camera && device) {
+    camera.dataset.loaded = camera.value;
+    camera.dataset.device = device.value;
+  }
+}
+
+function setChoice(f, el, v) {
+  // A camera driver from a config file that the list doesn't have (a profile's)
+  if (f.file_values && v != null && !f.choices.includes(v)
+      && ![...el.options].some(o => o.value === JSON.stringify(v))) {
+    const o = document.createElement('option');
+    o.value = JSON.stringify(v);
+    o.textContent = choiceLabel(f, v);
+    el.appendChild(o);
+  }
+  el.value = JSON.stringify(v);
 }
 
 function read(f) {
@@ -262,9 +305,10 @@ async function loadProfile() {
   for (const f of C.fields) {  // ...then fill in the profile
     const el = $(idFor(f.path)), v = j.values[f.path];
     if (f.kind === 'bool') el.checked = !!v;
-    else if (f.kind === 'choice') el.value = JSON.stringify(v);
+    else if (f.kind === 'choice') setChoice(f, el, v);
     else el.value = show(v);
   }
+  rememberCamera();
   $('pname').value = chosen();
   changed();
   message(`Loaded "${chosen()}" into the form: Save to use it.`);

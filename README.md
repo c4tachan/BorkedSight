@@ -150,7 +150,7 @@ git clone https://github.com/c4tachan/BorkedSight.git ~/BorkedSight
 cd ~/BorkedSight
 sh deploy/linux/setup-linux.sh       # SKIP_INDISERVER=1 if KStars/Ekos runs the drivers
 nano config.json                     # created from deploy/linux/config.example.json
-sudo nano /etc/default/borkedsight-indi   # the INDI drivers for your mount and camera
+sudo nano /etc/default/borkedsight-indi   # the INDI driver for your mount (the camera's: see below)
 sudo systemctl restart indiserver borkedsight
 ```
 
@@ -196,10 +196,10 @@ everything below already installed:
 2. Before ejecting the card, you can change the hotspot's name and password in
    `borkedsight-hotspot.txt` on the card's boot partition (any PC can open it).
 3. Boot the Pi and open its [settings page](#settings-page-and-profiles), `http://<pi>/config`
-   (`http://10.42.0.1/config` on the Pi's own hotspot), to set the camera, mount and
-   guide scope focal length, or SSH in and edit
-   `/opt/borkedsight/config.json`. Change the drivers in `/etc/default/borkedsight-indi`
-   if needed, then `sudo systemctl restart indiserver borkedsight`.
+   (`http://10.42.0.1/config` on the Pi's own hotspot), to set the mount and guide scope
+   focal length and pick the camera ([Choosing the guide camera](#choosing-the-guide-camera)),
+   or SSH in and edit `/opt/borkedsight/config.json`. The mount's INDI driver is in
+   `/etc/default/borkedsight-indi`; after changing it, `sudo systemctl restart indiserver borkedsight`.
 
 The image is built by GitHub Actions ([image.yml](.github/workflows/image.yml) and
 [deploy/image/build-image.sh](deploy/image/build-image.sh)). To build your own, fork the
@@ -221,9 +221,10 @@ nano config.json                    # created from deploy/pi/config.example.json
 sudo reboot
 ```
 
-* **Drivers** are listed in `/etc/default/borkedsight-indi` (EQMod, SVBONY and GPSD by
-  default). A Meade Autostar can skip INDI (see
-  [Meade Autostar on a serial port](#meade-autostar-on-a-serial-port)).
+* **Drivers** for the mount and GPS are listed in `/etc/default/borkedsight-indi` (EQMod
+  and GPSD by default). BorkedSight starts the camera's (see
+  [Choosing the guide camera](#choosing-the-guide-camera)). A Meade Autostar can skip INDI
+  (see [Meade Autostar on a serial port](#meade-autostar-on-a-serial-port)).
 * **Wi-Fi:** at boot the Pi joins a known network if one is in range (home, for SSH and
   updates). Otherwise, after a minute, it starts the **BorkedSight** hotspot (default
   password `borkedsight`; change it in `borkedsight-hotspot.txt` on the SD card's boot
@@ -245,7 +246,15 @@ sudo reboot
   Saving off: the handset adds an hour to the UTC offset it's given.
 * **ASTAP:** use the current build (`install-thirdparty.sh`). Debian's `astap-cli` 2024.05
   failed to solve SV905C colour frames that current versions solve. On a Zero 2 W a solve
-  takes about 0.35-0.7 s with D05, and everything together peaks around 230 of 460 MB RAM.
+  takes about 0.35-0.7 s with D05, and everything together peaks around 230 MB, of the
+  about 415 MB Linux gets (the GPU keeps 64 MB; boxes set up before December 2026 gave it
+  only 16, which left no room for the camera's image processor).
+* **Boot settings** (`/boot/firmware/config.txt`, changed by `deploy/pi/boot-config.sh`,
+  which `setup-pi.sh` runs): no desktop graphics or audio, the GPIO serial port for the GPS
+  instead of a serial console or Bluetooth, I2C and SPI on for status screens, and
+  Raspberry Pi camera detection on (unless a camera overlay such as Arducam's is set by
+  hand). The originals are kept as `config.txt.orig` and `cmdline.txt.orig`. Reboot after a
+  change.
 
 The `standalone` settings (`connect_mount` and `unpark` are on by default, the rest off
 unless set in `config.json`):
@@ -346,9 +355,14 @@ star" prompt it plate-solves and nudges the scope with timed arrow moves (`:Mn/s
 goto would end the alignment) until the star is on the boresight, within
 `centering.tolerance_arcsec`, then presses ENTER. Where the handset thinks it points after
 its slew is taken as the star's position, so no star catalogue is needed. Each axis's speed
-and direction at each rate are learned from the handset's own alt/az after every nudge.
-If the solve fails (trees, a house, cloud), it presses Scroll Down (`:EK68#`) so the
-handset picks another star. It centers on the guide scope's boresight: calibrate it first
+and direction at each rate are learned from the handset's own alt/az after every nudge
+(until then, a big nudge aims for 60% of the way, so a wrong guess can't throw the scope
+past the star). If the solve fails (trees, a house, cloud), also after a nudge, or solves
+at an image scale more than 25% off the configured optics (a false match), it presses
+Scroll Down (`:EK68#`) so the handset picks another star. After a nudge that fails it
+solves again to see where the scope went. A star that can't be centered (within
+`align_center_iterations` solves, or the handset won't nudge, or the site is unknown) is
+given to the handset only if it's within 1°; otherwise another star is asked for too. It centers on the guide scope's boresight: calibrate it first
 (Sync on a star centered in the eyepiece) for the best alignment; uncalibrated, it centers
 on the image center and plate solving corrects the difference later. One more solve after
 the alignment starts the corrections. The handset picks the stars and slews to them on its
@@ -364,7 +378,7 @@ versions, so BorkedSight looks them up each time.
 | `align_method` | Which Setup > Align item to run, default `"Easy"` |
 | `align_solve_stars` | Solve at each alignment star (and ask for another star when that fails), default on |
 | `align_center_stars` | Nudge each alignment star onto the boresight before ENTER, default on |
-| `align_center_iterations` | Solves per star before taking it as it is, default 5 |
+| `align_center_iterations` | Solves per star before taking it as it is (if within 1°; else another star), default 5 |
 | `align_prompt_s` | How long the scope must be still (no slew, no ENTER) before a prompt on the screen is answered, default 3 s |
 | `align_timeout_s` | Give up after this long, default 600 s |
 
@@ -387,8 +401,8 @@ under each setting; settings that differ from the default say what the default i
   makes a profile the running configuration; **Load into form** lets you look at or change
   one first. Profiles are JSON files in `<data_dir>/profiles/` (`~/.local/share/borkedsight/profiles`
   by default), so they can be copied between boxes.
-* Settings that name a program to run or a directory to write to (`solver.executable`,
-  `solver.extra_args`, `standalone.set_clock_command`, `data_dir`) are shown greyed out and
+* Settings that name a program to run or a place to write to (`solver.executable`,
+  `solver.extra_args`, `standalone.set_clock_command`, `indi.driver_fifo`, `data_dir`) are shown greyed out and
   can only be changed in `config.json`, because anyone who can open the page could change
   them. Activating a profile keeps the ones in `config.json`.
 * The service user must be able to write `config.json`. `setup-pi.sh` sees to that; on a Pi
@@ -583,6 +597,44 @@ no downsampling, which dense Milky Way fields sometimes need.
 Pressing an arrow button in the app stops the goto or centering in progress, so the loop
 doesn't fight you. Focus mode keeps running while you nudge.
 
+## Choosing the guide camera
+
+On a box with its own INDI server (the Pi image, `setup-pi.sh`, `setup-linux.sh`), pick the
+camera under **Settings → Guide camera → Camera** and press **Save + restart**. There's
+nothing else to change:
+
+* BorkedSight starts that camera's INDI driver and uses its camera, found without a device
+  name. When you change the camera, it stops the driver it started for the old one. A
+  camera driver in the INDI server's own list (an imaging camera Ekos uses through this
+  server) is left running, except a second Raspberry Pi camera driver, since only one can
+  open the camera.
+* The choices are SVBONY, ZWO ASI, QHY, Player One, the Raspberry Pi camera
+  (`indi_libcamera_ccd`, which the Pi image includes; `indi_pylibcamera` if you've installed it)
+  and the CCD simulator. The driver must be installed: `ls /usr/bin/indi_*` lists them.
+* While the driver finds no camera, BorkedSight restarts it now and then (after a minute,
+  then less often, up to every 5 minutes), because USB camera drivers only look for cameras
+  when they start.
+  A camera plugged in later is found that way.
+* **Camera device** is only needed to pick one of several cameras of the same kind. Choosing
+  another camera clears it (but not choosing **Started by the INDI server**, where it may be
+  what picks the guide camera).
+* The pixel size comes from the camera (the image's FITS header), so leave
+  `optics.pixel_size_um` empty unless the camera doesn't give one.
+
+The driver is started through indiserver's control FIFO, `/run/borkedsight-indi/fifo`
+(`indiserver -f`), which `indiserver.service` creates. Boxes set up before December 2026
+don't have it: run the setup script again, which also keeps your `/etc/default/borkedsight-indi`.
+A camera driver listed there (like `indi_svbony_ccd` on older boxes) can stay: BorkedSight
+uses it if it's the camera chosen and otherwise ignores it. Take it out of the list to save
+the memory it uses when another camera is chosen.
+
+**Started by the INDI server** (what a config without `camera.driver` means; the Pi image and
+setup scripts choose SVBONY instead) is the choice for an INDI server BorkedSight didn't start,
+such as Ekos's: the camera's driver must already be running,
+and BorkedSight takes the only camera, or the one matching **Camera device**. On its own INDI
+server, BorkedSight stops the driver it started for the camera chosen before. The control
+page's status line says when the chosen camera's driver isn't running or isn't installed.
+
 ## Camera robustness
 
 Every exposure has a timeout. A hung exposure is aborted and retried. If it hangs again, the
@@ -601,12 +653,19 @@ Gain and similar settings use the driver's property names. List them with
 |---|---|
 | After centering, the app's reticle is consistently ~0.3° off the target, mostly in RA | The app is sending J2000: set `lx200.epoch` to `"j2000"` (then calibrate again) |
 | Centered on one side of the meridian, but tens of arcminutes off after a flip | Same cause: the app's epoch doesn't match `lx200.epoch`. Compare a synced star's coordinates in the log ("Manual sync to ...") with its catalogue J2000 position |
-| "several cameras found" | Set `camera.device` to part of the guide camera's INDI name |
+| "several cameras found" | Pick the camera on the Settings page, or set `camera.device` to part of the guide camera's INDI name. Before December 2026 `camera.device` defaulted to `SV905`, so a config without it now takes the only camera instead |
+| Handset alignment asks for star after star: "the image scale is N% off the configured optics" | Every solve disagrees with `optics.focal_length_mm` (or `optics.pixel_size_um`, if set): fix them. One star saying so is a false match, and is skipped on purpose |
+| Status line: "camera: ? (…: not installed on this box)" | That camera's INDI driver isn't installed (`ls /usr/bin/indi_*`). The Pi image has them all; `deploy/pi/install-thirdparty.sh` adds SVBONY's, `deploy/pi/build-indi.sh` the rest |
+| Status line: "camera: ? (…: BorkedSight can't start drivers on this INDI server)" | The INDI server has no control FIFO: it's Ekos's, or it was set up before December 2026 (run the setup script again). Or add the driver to `/etc/default/borkedsight-indi` |
+| Status line: "camera: ? (…: no camera found yet)" | The driver is running but sees no camera: check the cable (USB cameras: plug in and wait up to 5 minutes, or `sudo systemctl restart indiserver borkedsight`) |
+| Raspberry Pi camera: `rpicam-hello --list-cameras` says "No cameras available" | Power off and check the ribbon cable: contacts facing the board at both ends, latches closed. Then check `camera_auto_detect=1` in `/boot/firmware/config.txt` (`setup-pi.sh` sets it; other makers' cameras need their own `dtoverlay=` line instead) and reboot |
+| Raspberry Pi camera found, but pictures fail ("rpicam-apps currently only supports the Raspberry Pi platforms") | The Pi runs the cut-down GPU firmware, which has no camera image processor. Boxes set up before December 2026, including the v0.1.0-alpha.1 image, have `gpu_mem=16` in `/boot/firmware/config.txt`: put a `#` in front of it and reboot. (A current `setup-pi.sh` does this) |
 | Solves slow or fail | Set `optics.focal_length_mm`; try a longer `camera.exposure_s`; check the ASTAP database |
 | Centering stops at about the same error each time | Raise `tolerance_arcsec` slightly, or check backlash / balance |
 | Goto or Center refused "below horizon limit" | Adjust `mount.min_altitude_deg` (uses the site location from the mount driver) |
 | Goto refused "Mount not connected" | Check the mount is powered and plugged in; the log's "Standalone: mount not ready" line says why connecting failed. With `standalone.connect_mount` off, connect it in Ekos |
 | Web page loads on the PC but not the phone (even the router's page fails) | Give the phone's browser local-network access: iPhone Settings → *browser* → **Local Network**; Android: the browser's Nearby devices / local network permission. Also check for a VPN or private DNS |
+| Phone can't join the BorkedSight hotspot: "check password" or "incorrect password", though it's right | Boxes set up before December 2026, including the v0.1.0-alpha.1 image, offer protected management frames, which the Pi's Wi-Fi chip can't handle in hotspot mode. Run `setup-pi.sh` again, or `sudo nmcli connection modify BorkedSight-Hotspot 802-11-wireless-security.pmf disable`, then reboot. On the phone, forget the network before trying again |
 | Settings page: "can't be written by the user BorkedSight runs as" | `sudo chown <service user> config.json` (`_borkedsight` on the Pi image) |
 | The web page isn't at `http://<box>/` | Port 80 couldn't be used: the log ("the web page uses port 8095 instead") says why, and the page is at `http://<box>:8095/` |
 | Planetarium: "isn't installed on this box" | Run `tools/install-planetarium.sh` (see [Planetarium](#planetarium)) |

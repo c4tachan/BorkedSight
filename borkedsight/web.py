@@ -43,7 +43,7 @@ class WebServer:
     def __init__(self, controller, indi, host: str, port: int, preview_path: Path,
                  store=None, restart=None, sky_dir: Path | None = None,
                  https_port: int | None = None, ssl_context: ssl.SSLContext | None = None,
-                 standalone=None):
+                 standalone=None, drivers=None):
         self.ctl, self.indi, self.host, self.port = controller, indi, host, port
         self.https_port = https_port if ssl_context is not None else None
         self.ssl_context = ssl_context
@@ -55,6 +55,7 @@ class WebServer:
         self.store = store          # profiles.ConfigStore: the settings page
         self.restart = restart      # called to restart BorkedSight with the saved settings
         self.standalone = standalone   # standalone.Standalone: takes a phone's location and time
+        self.drivers = drivers         # drivers.DriverManager: the camera's driver
 
     async def start(self) -> None:
         await self._listen("http", self.port, None)
@@ -141,6 +142,8 @@ class WebServer:
             st["indi"] = {"connected": self.indi.connected, "devices": self.indi.devices(),
                           "mount": self.ctl.mount.device, "camera": self.ctl.camera.device,
                           "messages": self.indi.messages[-10:]}
+            if self.drivers is not None:
+                st["indi"]["camera_driver"] = self.drivers.status()
             st["web"] = self.ports
             return _json(st)
         if method == "GET" and path == "/preview.jpg":

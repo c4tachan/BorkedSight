@@ -9,6 +9,7 @@
   },
 
   "camera": {
+    "driver": null,
     "device": "SV905",
     "exposure_s": 2.0,
     "binning": 1,

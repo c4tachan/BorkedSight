@@ -63,6 +63,7 @@ class IndiClient:
         self.host, self.port = host, port
         self.properties: dict[tuple[str, str], Property] = {}
         self.connected = False
+        self.connections = 0    # connections so far: a new one may be a restarted INDI server
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
         self._changed = asyncio.Condition()
@@ -168,6 +169,8 @@ class IndiClient:
             log.info("Connected to INDI server %s:%s", self.host, self.port)
             self._writer = writer
             self.connected = True
+            self.connections += 1
+            await self._notify()        # for wait_for(connected): a server without drivers sends nothing
             try:
                 await self._send_raw('<getProperties version="1.7"/>\n')
                 for (device, name), mode in self._blob_modes.items():

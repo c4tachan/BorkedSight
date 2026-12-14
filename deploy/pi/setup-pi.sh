@@ -30,35 +30,10 @@ sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
     $INDI_PKGS gpsd gpsd-clients chrony dnsmasq-base python3-numpy python3-pil curl unzip i2c-tools openssl
 
-say "Boot config: headless, GPS on the GPIO serial port"
-if ! grep -q "^# BorkedSight" "$BOOT/config.txt"; then
-    sudo cp -n "$BOOT/config.txt" "$BOOT/config.txt.orig"
-    sudo sed -i -e 's/^dtoverlay=vc4-kms-v3d/#dtoverlay=vc4-kms-v3d  # headless (BorkedSight)/' \
-        -e 's/^dtparam=audio=on/#dtparam=audio=on/' \
-        -e 's/^display_auto_detect=1/display_auto_detect=0/' "$BOOT/config.txt"
-    printf '\n# BorkedSight: headless, GPS on GPIO 14/15 (PL011 UART)\ngpu_mem=16\nenable_uart=1\ndtoverlay=disable-bt\n' \
-        | sudo tee -a "$BOOT/config.txt" >/dev/null
-    echo "changed - reboot to apply"
-fi
-if grep -q "console=serial0" "$BOOT/cmdline.txt"; then
-    sudo cp -n "$BOOT/cmdline.txt" "$BOOT/cmdline.txt.orig"
-    sudo sed -i 's/console=serial0,[0-9]* //' "$BOOT/cmdline.txt"
-    echo "serial console removed - reboot to apply"
-fi
+say "Boot config: headless, GPS serial port, I2C and SPI (status screens), Pi camera"
+sudo sh "$HERE/boot-config.sh" "$BOOT"
 sudo systemctl disable hciuart 2>/dev/null || true
 [ -z "$LIVE" ] || sudo systemctl stop hciuart 2>/dev/null || true
-
-say "I2C and SPI, for status screens"
-for param in i2c_arm spi; do
-    if ! grep -q "^dtparam=$param=on" "$BOOT/config.txt"; then
-        if grep -q "^#dtparam=$param=on" "$BOOT/config.txt"; then
-            sudo sed -i "s/^#dtparam=$param=on/dtparam=$param=on/" "$BOOT/config.txt"
-        else
-            echo "dtparam=$param=on" | sudo tee -a "$BOOT/config.txt" >/dev/null
-        fi
-        echo "$param turned on - reboot to apply"
-    fi
-done
 echo i2c-dev | sudo tee /etc/modules-load.d/borkedsight-i2c.conf >/dev/null
 [ -z "$LIVE" ] || sudo modprobe i2c-dev || true
 
@@ -111,6 +86,7 @@ key-mgmt=wpa-psk
 proto=rsn
 pairwise=ccmp
 group=ccmp
+pmf=1
 psk=$HOTSPOT_PSK
 
 [ipv4]
@@ -120,6 +96,14 @@ method=shared
 method=auto
 EOF
     sudo chmod 600 "$NMFILE"
+    [ -z "$LIVE" ] || sudo nmcli connection reload
+fi
+# Protected management frames off (pmf=1): with NetworkManager's default the Pi Zero 2 W's
+# Wi-Fi chip fails the WPA2 handshake in hotspot mode and phones say the password is wrong.
+# Also fixes hotspots made by earlier versions of this script.
+if sudo grep -q '^\[wifi-security\]' "$NMFILE" && ! sudo grep -q '^pmf=' "$NMFILE"; then
+    sudo sed -i '/^\[wifi-security\]/a pmf=1' "$NMFILE"
+    echo "hotspot: protected management frames turned off (phones couldn't join)"
     [ -z "$LIVE" ] || sudo nmcli connection reload
 fi
 if [ ! -e "$BOOT/borkedsight-hotspot.txt" ]; then

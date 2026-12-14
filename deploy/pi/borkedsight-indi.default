@@ -1,11 +1,13 @@
-# INDI drivers started by indiserver.service (space-separated).
-# Mount, guide camera and GPS. Change these to match the telescope, then:
+# INDI drivers started by indiserver.service (space-separated): the mount and GPS.
+# Change these to match the telescope, then:
 #   sudo systemctl restart indiserver borkedsight
+#
+# The guide camera's driver isn't listed: BorkedSight starts the one for the camera chosen
+# on its Settings page (Guide camera > Camera). List a camera here only if it isn't one of
+# those, with that choice on "Started by the INDI server".
 #
 # Mounts:  indi_eqmod_telescope (EQMod), indi_lx200autostar (Meade Autostar; or skip INDI
 #          with mount.driver "lx200-serial"), indi_azgti_telescope (Sky-Watcher AZ-GTi)
-# Cameras: indi_svbony_ccd, indi_asi_ccd (ZWO), indi_qhy_ccd, indi_playerone_ccd,
-#          indi_libcamera_ccd (Raspberry Pi camera)
 # GPS:     indi_gpsd
 # All installed drivers: ls /usr/bin/indi_*
-DRIVERS="indi_eqmod_telescope indi_svbony_ccd indi_gpsd"
+DRIVERS="indi_eqmod_telescope indi_gpsd"

@@ -47,10 +47,15 @@ ALIGN_STARS = {"easy": 2, "one star": 1, "two star": 2}
 MENU_START_S = 1.5           # how long :ES may take to leave the main menu before it counts as ignored
 # Nudges (nudge_altaz): first guesses of each rate's speed in axis degrees per second, for
 # :Mn# (altitude) and :Me# (azimuth; a bench test saw :Me# lower the azimuth). Learned from
-# the handset's own alt/az after every nudge, sign included.
-NUDGE_GUESS = {"GUIDE": 0.008, "CENTERING": 0.07, "FIND": 0.5, "MAX": 2.0}
+# the handset's own alt/az after every nudge, sign included. (A DS-2114 moved 4.8 deg/s at MAX.)
+NUDGE_GUESS = {"GUIDE": 0.008, "CENTERING": 0.07, "FIND": 0.5, "MAX": 4.5}
 NUDGE_MAX_S = 6.0            # pick the slowest rate that gets there within this
 NUDGE_MIN_S = 0.3            # shorter pulses than this are too ragged to bother with
+# A big move at a rate whose speed is still a guess aims this far, so a wrong guess
+# undershoots (the next solve finishes the job) rather than throwing the scope past the
+# star, maybe into the trees.
+NUDGE_CAUTIOUS_DEG = 1.0
+NUDGE_FIRST_FRACTION = 0.6
 NUDGE_RESTORE_RATE = "FIND"  # the rate left after a nudge when the one before it is unknown
 FAILURES_TO_DISCONNECT = 3
 REBOOT_FAILURES = 2          # missed polls in a row, then answers: maybe power-cycled
@@ -725,7 +730,10 @@ class SerialLx200Mount:
         plan: dict[str, tuple[str, float, float]] = {}       # axis -> (direction, seconds, sign)
         for axis, delta in (("alt", d_alt), ("az", d_az)):
             speed = self._nudge_speed(axis, rate)
-            secs = min(abs(delta) / abs(speed), NUDGE_MAX_S)
+            aim = abs(delta)
+            if (axis, rate) not in self._nudge_rate and aim > NUDGE_CAUTIOUS_DEG:
+                aim *= NUDGE_FIRST_FRACTION
+            secs = min(aim / abs(speed), NUDGE_MAX_S)
             if secs < NUDGE_MIN_S:
                 continue
             plus, minus = ("n", "s") if axis == "alt" else ("e", "w")
@@ -767,7 +775,10 @@ class SerialLx200Mount:
         moved = {"alt": after[0] - before[0] - drift_alt,
                  "az": (after[1] - before[1] - drift_az + 180.0) % 360.0 - 180.0}
         expected = sum(abs(self._nudge_speed(a, rate)) * s for a, (_, s, _) in plan.items())
-        if expected > 0.02 and sum(abs(moved[a]) for a in plan) < 0.2 * expected:
+        # A speed still guessed may be far off (a slower handset, weak batteries): only well
+        # under it is a stall. A tenth is also the slowest the learning below believes.
+        stall = 0.2 if all((a, rate) in self._nudge_rate for a in plan) else 0.1
+        if expected > 0.02 and sum(abs(moved[a]) for a in plan) < stall * expected:
             raise DeviceError(f"the handset didn't move for a nudge at {rate} "
                               f"(alt {moved['alt']:+.3f}, az {moved['az']:+.3f} deg)")
         for axis, (_, secs, sign) in plan.items():
@@ -906,7 +917,7 @@ class SerialLx200Mount:
         The handset picks the stars (Easy) and slews to each. The screens are read by
         keywords and every new one is reported through progress(text). At each star prompt
         at_star(text), if given, is awaited first (to solve, and center the star with
-        nudge_altaz); if it returns False (it couldn't see the sky there), Scroll Down asks the
+        nudge_altaz); if it returns False (no solve there, or too far off), Scroll Down asks the
         handset for another star, otherwise ENTER accepts this one. Without at_star, ENTER
         is pressed where the handset stopped, so the alignment is only as good as the start
         position (level, facing north).
@@ -976,8 +987,9 @@ class SerialLx200Mount:
                     elif at_star is not None and await at_star(text) is False:
                         skips += 1
                         if skips > MAX_ALIGN_SKIPS:
-                            raise DeviceError(f"couldn't see the sky at {MAX_ALIGN_SKIPS + 1} alignment stars "
-                                              f"in a row ({text!r}); finish it on the handset")
+                            raise DeviceError(f"couldn't use {MAX_ALIGN_SKIPS + 1} alignment stars in a row "
+                                              f"({text!r}: not solved, or too far off to tell the handset; "
+                                              f"the log says which); finish it on the handset")
                         log.info("Mount: alignment prompt %r: asking the handset for another star", text)
                         await self._query(f":EK{SCROLL_DOWN}#", NONE)
                         words, still_since = "", time.monotonic()

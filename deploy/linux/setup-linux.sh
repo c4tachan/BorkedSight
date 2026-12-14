@@ -77,11 +77,14 @@ if [ "${SKIP_INDISERVER:-}" = 1 ]; then
 else
     if [ ! -f /etc/default/borkedsight-indi ]; then
         sudo tee /etc/default/borkedsight-indi >/dev/null <<'EOF'
-# INDI drivers started by indiserver.service (space-separated).
-# Change these to match your mount and guide camera, then:
+# INDI drivers started by indiserver.service (space-separated): the mount.
+# Change these to match your mount, then:
 #   sudo systemctl restart indiserver borkedsight
+# The guide camera's driver isn't listed: BorkedSight starts the one for the camera chosen
+# on its Settings page (Guide camera > Camera). List a camera here only if it isn't one of
+# those, with that choice on "Started by the INDI server".
 # List the installed drivers with: ls /usr/bin/indi_*
-DRIVERS="indi_eqmod_telescope indi_svbony_ccd"
+DRIVERS="indi_eqmod_telescope"
 EOF
     fi
     for unit in indiserver.service borkedsight.service; do
@@ -92,7 +95,14 @@ EOF
     sudo systemctl enable indiserver borkedsight
 fi
 
-[ -f "$REPO/config.json" ] || { cp "$HERE/config.example.json" "$REPO/config.json"; echo "created $REPO/config.json"; }
+if [ ! -f "$REPO/config.json" ]; then
+    cp "$HERE/config.example.json" "$REPO/config.json"
+    # Ekos's INDI server starts the camera's driver: BorkedSight can't, so it mustn't
+    # look only for SVBONY's camera
+    [ "${SKIP_INDISERVER:-}" = 1 ] \
+        && sed -i 's/"driver": "indi_svbony_ccd"/"driver": null/' "$REPO/config.json"
+    echo "created $REPO/config.json"
+fi
 
 say "Firewall"
 if command -v ufw >/dev/null && sudo ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -104,9 +114,12 @@ else
 fi
 
 say "Next steps"
-echo "1. Edit $REPO/config.json: mount.device, camera.device, optics.focal_length_mm."
-[ "${SKIP_INDISERVER:-}" = 1 ] \
-    || echo "2. Edit /etc/default/borkedsight-indi if your mount or camera needs other drivers."
+if [ "${SKIP_INDISERVER:-}" = 1 ]; then
+    echo "1. Edit $REPO/config.json: mount.device, camera.device (and camera.driver null), optics.focal_length_mm."
+else
+    echo "1. Edit $REPO/config.json: mount.device, camera.driver, optics.focal_length_mm (or use the Settings page)."
+    echo "2. Edit /etc/default/borkedsight-indi if your mount needs another driver."
+fi
 if [ "${SKIP_INDISERVER:-}" = 1 ]; then
     echo "3. Start your INDI drivers (Ekos profile), then: sudo systemctl restart borkedsight"
 else

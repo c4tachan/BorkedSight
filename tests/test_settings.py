@@ -46,6 +46,9 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(check_value(F["mount.type"], "altaz"), "altaz")
         self.assertIsNone(check_value(F["display.type"], None))
         self.assertEqual(check_value(F["camera.device"], "  ZWO  "), "ZWO")
+        self.assertIsNone(check_value(F["camera.device"], ""))     # the only camera
+        self.assertEqual(check_value(F["camera.driver"], "indi_libcamera_ccd"), "indi_libcamera_ccd")
+        self.assertIsNone(check_value(F["camera.driver"], None))
         self.assertIsNone(check_value(F["standalone.gps_device"], " "))
         self.assertEqual(check_value(F["standalone.site"], '{"lat": 45.5, "lon": -93}'),
                          {"lat": 45.5, "lon": -93})
@@ -57,7 +60,8 @@ class SchemaTest(unittest.TestCase):
                           ("mount.type", "dob"), ("mount.sync_when_lost", "yes"),
                           ("camera.numbers", "[1]"), ("camera.numbers", "{bad"),
                           ("solver.search_radius_deg", "{}"), ("camera.device", 5),
-                          ("camera.device", ""), ("indi.host", " "),
+                          ("camera.driver", "rm -rf /"), ("camera.driver", "indi_lx200autostar"),
+                          ("indi.host", " "),
                           ("web.port", 0), ("web.port", 70000), ("camera.binning", 0),
                           ("camera.exposure_s", -1), ("display.brightness", 300),
                           ("display.address", "zz"), ("display.address", "0x300"),
@@ -69,6 +73,15 @@ class SchemaTest(unittest.TestCase):
                           ("camera.switches", '{"P": 1}')]:
             with self.assertRaises(ValueError, msg=f"{path}={bad!r}"):
                 check_value(F[path], bad)
+
+    def test_choice_labels_match_the_choices(self):
+        for f in FIELDS:
+            if "labels" in f:
+                self.assertEqual(len(f["labels"]), len(f["choices"]), f["path"])
+        F = FIELD_BY_PATH["camera.driver"]
+        self.assertEqual(dict(zip(F["choices"], F["labels"]))["indi_libcamera_ccd"], "Raspberry Pi camera")
+        # The FIFO is a file BorkedSight writes to: only the config file may say where
+        self.assertTrue(FIELD_BY_PATH["indi.driver_fifo"]["locked"])
 
 
 class StoreTest(unittest.TestCase):
@@ -114,6 +127,30 @@ class StoreTest(unittest.TestCase):
         self.assertNotIn("camera", saved)           # all defaults: not written out
         self.assertTrue(self.store.restart_needed())
         self.assertEqual(load_config(str(self.path))["optics"]["focal_length_mm"], 162.0)
+
+    def test_value_only_the_file_can_set_survives_saving_the_page(self):
+        # A camera driver the page's list doesn't have, set in config.json by hand
+        self.write({"camera": {"driver": "indi_toupcam_ccd"}, "data_dir": str(self.dir / "data")})
+        values = self.store.describe()["values"]
+        self.assertEqual(values["camera.driver"], "indi_toupcam_ccd")
+        values["camera.exposure_s"] = "3"
+        self.store.save(values)
+        self.assertEqual(self.read()["camera"], {"driver": "indi_toupcam_ccd", "exposure_s": 3.0})
+        # ...and a profile saved from it loads, but the page can't name a new one
+        self.store.save_profile("Toupcam", values)
+        self.assertEqual(self.store.profile_values("Toupcam")["camera.driver"], "indi_toupcam_ccd")
+        # ...also after the config file has moved on to another camera
+        self.store.save({"camera.driver": "indi_svbony_ccd"})
+        self.store.activate("Toupcam")
+        self.assertEqual(self.read()["camera"]["driver"], "indi_toupcam_ccd")
+        with self.assertRaises(ValueError):
+            self.store.save({"camera.driver": "indi_other_ccd"})
+
+    def test_bad_choice_in_the_file_is_still_reported(self):
+        # Only camera.driver may hold a value outside its choices
+        self.write({"lx200": {"epoch": "J2000"}, "data_dir": str(self.dir / "data")})
+        with self.assertRaisesRegex(ValueError, "Coordinates the app sends"):
+            self.store.save({"lx200.epoch": "J2000"})
 
     def test_bad_values_save_nothing(self):
         before = self.path.read_text(encoding="utf-8")

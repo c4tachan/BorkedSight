@@ -298,8 +298,12 @@ async function refresh() {
     ? `${L.error_arcsec != null ? L.error_arcsec + '″ off, ' : ''}${L.pixel_scale_arcsec}″/px, ${L.solve_s}s solve`
     : '–';
   const i = s.indi || {};
+  // Not running yet, not installed...: what BorkedSight knows about the camera's driver
+  const cd = i.camera_driver || {};
+  const camera = i.camera || (cd.driver ? `? (${cd.label || cd.driver}: ${cd.state})` : '?');
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   $('devices').innerHTML = i.connected
-    ? `mount: ${i.mount || '?'}${s.parked ? ' <span class="err">(parked)</span>' : ''}<br>camera: ${i.camera || '?'}`
+    ? `mount: ${esc(i.mount || '?')}${s.parked ? ' <span class="err">(parked)</span>' : ''}<br>camera: ${esc(camera)}`
     : '<span class="err">INDI server not connected</span>';
   $('unpark').hidden = s.parked !== true;
   $('align').hidden = !s.can_align;
