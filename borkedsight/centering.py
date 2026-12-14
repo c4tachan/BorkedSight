@@ -717,7 +717,8 @@ class Controller:
                     scale = self._scale_error(m)
                     if scale is not None and scale > ALIGN_SCALE_TOLERANCE:
                         raise SolveError(f"the image scale is {scale * 100:.0f}% off the configured "
-                                         f"optics, so it's a false match")
+                                         f"optics, so it's a false match (if every star says so, "
+                                         f"check optics.focal_length_mm)")
                 except (SolveError, RuntimeError, OSError, asyncio.TimeoutError) as e:
                     if i > 1:
                         # After a nudge nobody knows where the scope points (into the trees?):

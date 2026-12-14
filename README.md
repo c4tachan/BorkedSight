@@ -612,7 +612,8 @@ nothing else to change:
   (`indi_libcamera_ccd`, which the Pi image includes; `indi_pylibcamera` if you've installed it)
   and the CCD simulator. The driver must be installed: `ls /usr/bin/indi_*` lists them.
 * While the driver finds no camera, BorkedSight restarts it now and then (after 30 s, then
-  up to every 5 minutes), because USB camera drivers only look for cameras when they start.
+  up to every 5 minutes, but never in its first minute), because USB camera drivers only look
+  for cameras when they start.
   A camera plugged in later is found that way.
 * **Camera device** is only needed to pick one of several cameras of the same kind. Changing
   the camera clears it.
@@ -629,7 +630,8 @@ the memory it uses when another camera is chosen.
 **Started by the INDI server** (what a config without `camera.driver` means; the Pi image and
 setup scripts choose SVBONY instead) is the choice for an INDI server BorkedSight didn't start,
 such as Ekos's: the camera's driver must already be running,
-and BorkedSight takes the only camera, or the one matching **Camera device**. The control
+and BorkedSight takes the only camera, or the one matching **Camera device**. On its own INDI
+server, BorkedSight stops the driver it started for the camera chosen before. The control
 page's status line says when the chosen camera's driver isn't running or isn't installed.
 
 ## Camera robustness
@@ -650,7 +652,8 @@ Gain and similar settings use the driver's property names. List them with
 |---|---|
 | After centering, the app's reticle is consistently ~0.3° off the target, mostly in RA | The app is sending J2000: set `lx200.epoch` to `"j2000"` (then calibrate again) |
 | Centered on one side of the meridian, but tens of arcminutes off after a flip | Same cause: the app's epoch doesn't match `lx200.epoch`. Compare a synced star's coordinates in the log ("Manual sync to ...") with its catalogue J2000 position |
-| "several cameras found" | Pick the camera on the Settings page, or set `camera.device` to part of the guide camera's INDI name |
+| "several cameras found" | Pick the camera on the Settings page, or set `camera.device` to part of the guide camera's INDI name. Before December 2026 `camera.device` defaulted to `SV905`, so a config without it now takes the only camera instead |
+| Handset alignment asks for star after star: "the image scale is N% off the configured optics" | Every solve disagrees with `optics.focal_length_mm` (or `optics.pixel_size_um`, if set): fix them. One star saying so is a false match, and is skipped on purpose |
 | Status line: "camera: ? (…: not installed on this box)" | That camera's INDI driver isn't installed (`ls /usr/bin/indi_*`). The Pi image has them all; `deploy/pi/install-thirdparty.sh` adds SVBONY's, `deploy/pi/build-indi.sh` the rest |
 | Status line: "camera: ? (…: BorkedSight can't start drivers on this INDI server)" | The INDI server has no control FIFO: it's Ekos's, or it was set up before December 2026 (run the setup script again). Or add the driver to `/etc/default/borkedsight-indi` |
 | Status line: "camera: ? (…: no camera found yet)" | The driver is running but sees no camera: check the cable (USB cameras: plug in and wait up to 5 minutes, or `sudo systemctl restart indiserver borkedsight`) |

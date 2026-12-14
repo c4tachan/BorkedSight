@@ -10,12 +10,14 @@ indiserver runs a second copy of a driver it's told to start again, with the sam
 names as the first. So a driver is only started while none of its devices shows, and a
 "stop" goes first: a copy running without a device (no camera plugged in) is replaced, not
 doubled. USB camera drivers look for cameras only when they start, so while the driver shows
-no camera it's restarted now and then, to find one plugged in later.
+no camera it's restarted now and then, to find one plugged in later; never in its first
+minute, while it may still be starting up.
 
 Other cameras' drivers are stopped only if BorkedSight started them (an earlier choice,
 listed in a file next to the FIFO, which goes when indiserver stops), or if they'd hold the
 Raspberry Pi camera the chosen driver needs. A camera driver in the INDI server's own list
-(an imaging camera that Ekos uses through this server) is left running.
+(an imaging camera that Ekos uses through this server) is left running. With "Started by the
+INDI server" chosen, the drivers BorkedSight started earlier are stopped.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 SETTLE_S = 8.0              # after connecting, for running drivers to define their devices
 RETRY_S = (30, 60, 120, 300)   # restarting a driver that shows no camera: 30 s, then longer
 POLL_S = 2.0
+STARTUP_S = 60.0            # a driver process this young may still be defining its devices
 # What goes into a FIFO line: an INDI driver's program name, nothing that could add an
 # option or another command (the Settings page only offers CAMERA_DRIVERS; this is for a
 # hand-edited config file).
@@ -53,6 +56,31 @@ def is_local(host) -> bool:
     return host in LOCAL_HOSTS or host.startswith("127.") or host == socket.gethostname().lower()
 
 
+def process_age(driver: str) -> float | None:
+    """Seconds since the youngest process running `driver` started; None if none runs (or
+    there's no /proc to tell). indi_pylibcamera runs as "python3 .../indi_pylibcamera"."""
+    try:
+        with open("/proc/uptime", encoding="ascii") as f:
+            uptime = float(f.read().split()[0])
+        tick = os.sysconf("SC_CLK_TCK")
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except (OSError, ValueError, AttributeError):
+        return None
+    ages = []
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = f.read().split(b"\0")[:2]
+            if not any(os.path.basename(a.decode(errors="replace")) == driver for a in args):
+                continue
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+            ages.append(uptime - int(fields[19]) / tick)    # field 22: its start, in ticks
+        except (OSError, ValueError, IndexError):
+            continue                    # gone meanwhile, or not ours to read
+    return min(ages) if ages else None
+
+
 class DriverManager:
     def __init__(self, indi, driver: str | None, fifo: str | None):
         self.indi = indi
@@ -62,7 +90,8 @@ class DriverManager:
         self.state = "not started by BorkedSight" if self.driver is None else "waiting for the INDI server"
         self.starts = 0             # times started since its camera was last seen
         self.stopped: set[str] = set()     # other drivers stopped on this connection
-        self.valid = self.driver is None or bool(DRIVER_NAME.fullmatch(self.driver))
+        self.valid = self.driver is None or (isinstance(self.driver, str)
+                                             and bool(DRIVER_NAME.fullmatch(self.driver)))
         if not self.valid:
             self.state = f"not started: {self.driver!r} isn't an INDI driver's name (indi_...)"
             log.warning("Camera driver: %s", self.state)
@@ -80,39 +109,55 @@ class DriverManager:
         return self.fifo is not None and os.path.exists(self.fifo)
 
     async def run(self) -> None:
-        """Keep the chosen camera's driver running on the INDI server."""
-        if self.driver is None or not self.valid:
+        """Keep the chosen camera's driver running on the INDI server. With none chosen,
+        only stop the ones BorkedSight started for an earlier choice."""
+        if not self.valid or (self.driver is None and not self.can_start()):
             return
         connection = None
         settled_at = next_try = 0.0
         while True:
             if not self.indi.connected:
-                self._set("waiting for the INDI server")
+                if self.driver is not None:
+                    self._set("waiting for the INDI server")
                 await self.indi.wait_for(lambda: self.indi.connected, None)
             now = time.monotonic()
             if self.indi.connections != connection:     # a new connection: maybe a new server
                 connection = self.indi.connections
                 settled_at = next_try = now + SETTLE_S
                 self.starts, self.stopped = 0, set()
-                self._set("connected; looking at the INDI server's drivers")
+                if self.driver is not None:
+                    self._set("connected; looking at the INDI server's drivers")
             if now >= settled_at:
                 # First, so a Pi camera the old driver holds is free for the new one. Every
                 # time: a slow driver may define its devices after the first look.
                 self._stop_others()
-                mine = self.devices()
-                if mine:
-                    self._set(f"running ({', '.join(mine)})")
-                    self.starts = 0             # if it goes, start again from the shortest wait
-                    next_try = now + RETRY_S[0]
-                elif now >= next_try:
-                    self._start()
-                    next_try = now + RETRY_S[min(max(self.starts, 1), len(RETRY_S)) - 1]
+                if self.driver is not None:
+                    next_try = self._keep_running(now, next_try)
             await asyncio.sleep(POLL_S)
+
+    def _keep_running(self, now: float, next_try: float) -> float:
+        """Start the chosen driver if its camera doesn't show; returns when to look next."""
+        mine = self.devices()
+        if mine:
+            self._set(f"running ({', '.join(mine)})")
+            self.starts = 0                     # if it goes, start again from the shortest wait
+            return now + RETRY_S[0]
+        if now < next_try:
+            return next_try
+        age = process_age(self.driver) if self.can_start() else None
+        if age is not None and age < STARTUP_S:
+            # Running but still starting up (indi_pylibcamera can take a while, also from the
+            # INDI server's own list): a restart now would only kill it
+            self._set("starting")
+            return now + STARTUP_S - age
+        self._start(running=age is not None)
+        return now + RETRY_S[min(max(self.starts, 1), len(RETRY_S)) - 1]
 
     def devices(self) -> list[str]:
         return [d for d in self.indi.devices() if driver_of(self.indi, d) == self.driver]
 
-    def _start(self) -> None:
+    def _start(self, running: bool = False) -> None:
+        """Start the driver, or restart it if it's `running` without a camera."""
         # First: on another box's INDI server (or Ekos's) the program needn't be on this one
         if not self.can_start():
             self._set("not running, and BorkedSight can't start drivers on this INDI server: "
@@ -124,7 +169,8 @@ class DriverManager:
         first = self.starts == 0
         if self._write(f"stop {self.driver}\nstart {self.driver}\n"):
             self.starts += 1
-            if first:
+            if first and not running:
+                # Not one the INDI server's own list started: that one is never stopped
                 self._remember_started()
             # Only the first few restarts of a driver that finds no camera are worth reading
             log.log(logging.INFO if self.starts <= 3 else logging.DEBUG,
@@ -137,7 +183,8 @@ class DriverManager:
         would hold the Pi camera the chosen one needs. Not if the chosen one can't be started."""
         running = {driver_of(self.indi, d) for d in self.indi.devices()}
         others = (running & set(CAMERA_DRIVERS)) - {self.driver} - self.stopped
-        if not others or not self.can_start() or shutil.which(self.driver) is None:
+        if not others or not self.can_start() \
+                or (self.driver is not None and shutil.which(self.driver) is None):
             return
         started = self._started()
         for other in sorted(others):
@@ -147,10 +194,10 @@ class DriverManager:
                 why = "only one driver can open the Raspberry Pi camera"
             else:
                 continue                # the INDI server's own: maybe the imaging camera
-            self.stopped.add(other)
             log.info("Stopping the camera driver %s (the camera chosen is %s): %s",
-                     other, self.driver, why)
-            self._write(f"stop {other}\n")
+                     other, self.driver or "the INDI server's", why)
+            if self._write(f"stop {other}\n"):
+                self.stopped.add(other)         # otherwise tried again on the next look
 
     def _started_path(self) -> str:
         return os.path.join(os.path.dirname(self.fifo), STARTED_FILE)

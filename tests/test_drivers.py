@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,7 @@ from borkedsight.indi import IndiClient, Property
 from borkedsight.web import WebServer
 
 REPO = Path(__file__).resolve().parent.parent
+REAL_PROCESS_AGE = drivers.process_age      # the tests below replace it
 
 
 def add_device(client, device, exe, interface=2):
@@ -82,6 +84,11 @@ class DriverManagerTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         p = mock.patch.object(drivers.shutil, "which", lambda name: "/usr/bin/" + name)
+        p.start()
+        self.addCleanup(p.stop)
+        self.since = {}                 # driver -> when its process started (none: not running)
+        p = mock.patch.object(drivers, "process_age", lambda name: (
+            time.monotonic() - self.since[name] if name in self.since else None))
         p.start()
         self.addCleanup(p.stop)
 
@@ -167,6 +174,47 @@ class DriverManagerTest(unittest.TestCase):
             self.assertEqual(self.written(), "stop indi_pylibcamera\n")
             await asyncio.sleep(0.1)
             self.assertNotIn("indi_pylibcamera", self.written())    # once
+        self.run_manager(m, steps)
+
+    def test_driver_still_starting_up_is_not_restarted(self):
+        # From the INDI server's own list, slow to define its device (indi_pylibcamera)
+        self.listen()
+        self.since["indi_pylibcamera"] = time.monotonic() - drivers.STARTUP_S + 0.2
+        m = DriverManager(self.client, "indi_pylibcamera", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.written(), "")
+            self.assertEqual(m.status()["state"], "starting")
+            await asyncio.sleep(0.3)        # still no device after its first minute: restarted
+            self.assertEqual(self.written(), "stop indi_pylibcamera\nstart indi_pylibcamera\n")
+        self.run_manager(m, steps)
+        # ...but it's the INDI server's, so a later camera choice doesn't stop it
+        self.assertFalse(Path(self.fifo).with_name("started").exists())
+
+    def test_none_chosen_stops_what_borkedsight_started(self):
+        self.listen()
+        Path(self.fifo).with_name("started").write_text("indi_asi_ccd\n")
+        add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")    # the server's own
+        m = DriverManager(self.client, None, self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_asi_ccd\n")
+            self.assertEqual(m.status()["state"], "not started by BorkedSight")
+        self.run_manager(m, steps)
+
+    def test_failed_stop_is_tried_again(self):
+        Path(self.fifo).with_name("started").write_text("indi_asi_ccd\n")
+        add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.1)        # indiserver not reading yet: the stop fails
+            self.listen()
+            await asyncio.sleep(0.1)
+            self.assertIn("stop indi_asi_ccd\n", self.written())
         self.run_manager(m, steps)
 
     def test_status_while_the_drivers_settle(self):
@@ -269,7 +317,7 @@ class DriverManagerTest(unittest.TestCase):
 
     def test_odd_driver_name_from_a_hand_edited_config_is_never_written(self):
         self.listen()
-        for name in ("indi_svbony_ccd\nstart indi_x", "indi_asi_ccd -n x", "rm", "../indi_x"):
+        for name in ("indi_svbony_ccd\nstart indi_x", "indi_asi_ccd -n x", "rm", "../indi_x", True, 5):
             m = DriverManager(self.client, name, self.fifo)
             self.run_manager(m, lambda: asyncio.sleep(0.15))
             self.assertEqual(self.written(), "", name)
@@ -282,6 +330,16 @@ class DriverManagerTest(unittest.TestCase):
             await asyncio.sleep(0.15)
             self.assertIn("isn't running", m.status()["state"])
         self.run_manager(m, steps)
+
+    def test_process_age_finds_this_process(self):
+        if not os.path.exists("/proc/self/cmdline"):
+            self.skipTest("needs /proc (Linux)")
+        with open("/proc/self/cmdline", "rb") as f:
+            me = os.path.basename(f.read().split(b"\0")[0].decode())
+        age = REAL_PROCESS_AGE(me)
+        self.assertIsNotNone(age)
+        self.assertGreaterEqual(age, -1.0)
+        self.assertIsNone(REAL_PROCESS_AGE("indi_no_such_driver"))
 
     def test_no_driver_chosen_does_nothing(self):
         self.listen()
