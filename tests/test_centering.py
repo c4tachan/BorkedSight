@@ -23,9 +23,9 @@ SCALE = 3.87 / 3600
 ROTATION = math.radians(23.0)
 
 
-def fits_bytes(width=WIDTH, height=HEIGHT) -> bytes:
+def fits_bytes(width=WIDTH, height=HEIGHT, extra=()) -> bytes:
     cards = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    2",
-             f"NAXIS1  = {width:>20}", f"NAXIS2  = {height:>20}", "END"]
+             f"NAXIS1  = {width:>20}", f"NAXIS2  = {height:>20}", *extra, "END"]
     header = "".join(c.ljust(80) for c in cards).ljust(2880)
     return header.encode() + bytes(2880)
 
@@ -616,6 +616,17 @@ class CenteringTests(unittest.TestCase):
         self.assertEqual(nudges, [])
         msgs = [e["msg"] for e in ctl.events]
         self.assertTrue(any("false match" in m for m in msgs), msgs)
+
+    def test_align_scale_check_needs_the_guide_scopes_focal_length(self):
+        # Ekos fills FOCALLEN with the main scope's: no "false match" against that
+        _, nudges = self._nudgeable_mount()
+        self.cfg["optics"].update(focal_length_mm=None, pixel_size_um=None)
+        header = (f"FOCALLEN= {1000.0:>20}", f"PIXSIZE2= {3.75:>20}")
+        real = fits_bytes
+        with mock.patch(f"{__name__}.fits_bytes", lambda: real(extra=header)):
+            answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [True])
+        self.assertFalse(any("false match" in e["msg"] for e in ctl.events))
 
     def test_align_takes_a_star_at_the_right_image_scale(self):
         _, nudges = self._nudgeable_mount()

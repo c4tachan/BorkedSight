@@ -714,7 +714,9 @@ class Controller:
                           "solving")
                 try:
                     m = await self._measure(allow_lost=True)
-                    scale = self._scale_error(m)
+                    # Only against a configured guide scope: a FITS FOCALLEN is often the
+                    # main scope's (Ekos), which every solve would disagree with
+                    scale = self._scale_error(m) if self.cfg["optics"].get("focal_length_mm") else None
                     if scale is not None and scale > ALIGN_SCALE_TOLERANCE:
                         raise SolveError(f"the image scale is {scale * 100:.0f}% off the configured "
                                          f"optics, so it's a false match (if every star says so, "

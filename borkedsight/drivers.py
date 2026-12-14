@@ -11,7 +11,9 @@ names as the first. So a driver is only started while none of its devices shows,
 "stop" goes first: a copy running without a device (no camera plugged in) is replaced, not
 doubled. USB camera drivers look for cameras only when they start, so while the driver shows
 no camera it's restarted now and then, to find one plugged in later; never in its first
-minute, while it may still be starting up.
+minute, while it may still be starting up, and longer after each restart that brought no
+device. A Raspberry Pi camera driver is stopped, and started again once it has let go of the
+camera.
 
 Other cameras' drivers are stopped only if BorkedSight started them (an earlier choice,
 listed in a file next to the FIFO, which goes when indiserver stops), or if they'd hold the
@@ -31,7 +33,7 @@ import shutil
 import socket
 import time
 
-from .config import CAMERA_DRIVERS
+from .config import CAMERA_DRIVERS, DRIVER_NAME
 from .devices import driver_of
 
 log = logging.getLogger(__name__)
@@ -41,11 +43,8 @@ SETTLE_S = 8.0              # after connecting, for running drivers to define th
 RETRY_S = (30, 60, 120, 300)   # restarting a driver that shows no camera: 30 s, then longer
 POLL_S = 2.0
 STARTUP_S = 60.0            # a driver process this young may still be defining its devices
+STARTUP_MAX_S = 300.0       # ...doubled after each restart that brought no device, up to this
 HANDOVER_S = 15.0           # the longest wait for a stopped Pi camera driver to let the camera go
-# What goes into a FIFO line: an INDI driver's program name, nothing that could add an
-# option or another command (the Settings page only offers CAMERA_DRIVERS; this is for a
-# hand-edited config file).
-DRIVER_NAME = re.compile(r"indi_[A-Za-z0-9_.-]+")
 # A driver as the INDI server's own list spells it, maybe with its path ("stop" must match it)
 DRIVER_PATH = re.compile(r"[A-Za-z0-9_./-]*indi_[A-Za-z0-9_.-]+")
 # Drivers for the Raspberry Pi camera: only one of them can open it at a time
@@ -137,6 +136,7 @@ class DriverManager:
         self.starts = 0             # times started since its camera was last seen
         self.stopped: set[str] = set()     # other drivers stopped on this connection
         self.handover: tuple[str, float] | None = None   # (Pi camera driver stopped, wait until)
+        self.handed_over = False    # the chosen Pi camera driver was stopped before its restart
         self.valid = self.driver is None or (isinstance(self.driver, str)
                                              and bool(DRIVER_NAME.fullmatch(self.driver)))
         if not self.valid:
@@ -200,11 +200,22 @@ class DriverManager:
                 return now
             self.handover = None
         age = process_age(self.driver) if self.can_start() else None
-        if age is not None and age < STARTUP_S:
+        # Longer after each restart that brought no device: some drivers are just slow
+        startup = min(STARTUP_S * 2 ** max(self.starts - 1, 0), STARTUP_MAX_S)
+        if age is not None and age < startup:
             # Running but still starting up (indi_pylibcamera can take a while, also from the
             # INDI server's own list): a restart now would only kill it
             self._set("starting")
-            return now + STARTUP_S - age
+            return now + startup - age
+        if age is not None and self.driver in PI_CAMERA_DRIVERS and not self.handed_over \
+                and shutil.which(self.driver) is not None:
+            # Stop it first and start it once it has let go of the camera, or the new copy
+            # couldn't open it (indi_pylibcamera ignores SIGTERM for a while)
+            if self._write(f"stop {self._spelling(self.driver)}\n"):
+                self.handed_over = True
+                self.handover = (self.driver, now + HANDOVER_S)
+            return now
+        self.handed_over = False
         self._start()
         return now + RETRY_S[min(max(self.starts, 1), len(RETRY_S)) - 1]
 
@@ -249,9 +260,9 @@ class DriverManager:
                 why = "only one driver can open the Raspberry Pi camera"
             else:
                 continue                # the INDI server's own: maybe the imaging camera
-            log.info("Stopping the camera driver %s (the camera chosen is %s): %s",
-                     other, self.driver or "the INDI server's", why)
             if self._write(f"stop {self._spelling(other)}\n"):
+                log.info("Stopped the camera driver %s (the camera chosen is %s): %s",
+                         other, self.driver or "the INDI server's", why)
                 self.stopped.add(other)         # otherwise tried again on the next look
                 if other in started:
                     self._forget_started(other)

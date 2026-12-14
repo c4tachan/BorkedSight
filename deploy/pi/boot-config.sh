@@ -12,9 +12,12 @@ CFG=$BOOT/config.txt
 CMDLINE=$BOOT/cmdline.txt
 
 backup() { [ -e "$1.orig" ] || cp "$1" "$1.orig"; }
-# Add a line at the end of config.txt (its last section is [all] on Raspberry Pi OS)
+# Add a line at the end of config.txt. Lines there belong to its last [section]: on
+# Raspberry Pi OS that's [all], but a card edited by hand may end in [pi4] or the like.
 append() {
     [ -z "$(tail -c 1 "$CFG")" ] || echo >> "$CFG"      # it may not end with a newline
+    last=$(grep '^\[' "$CFG" | tail -n 1 | sed 's/[[:space:]]*$//')
+    [ -z "$last" ] || [ "$last" = "[all]" ] || printf '[all]\n' >> "$CFG"
     printf '%s\n' "$1" >> "$CFG"
 }
 

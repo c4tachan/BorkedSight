@@ -611,9 +611,9 @@ nothing else to change:
 * The choices are SVBONY, ZWO ASI, QHY, Player One, the Raspberry Pi camera
   (`indi_libcamera_ccd`, which the Pi image includes; `indi_pylibcamera` if you've installed it)
   and the CCD simulator. The driver must be installed: `ls /usr/bin/indi_*` lists them.
-* While the driver finds no camera, BorkedSight restarts it now and then (after 30 s, then
-  up to every 5 minutes, but never in its first minute), because USB camera drivers only look
-  for cameras when they start.
+* While the driver finds no camera, BorkedSight restarts it now and then (after a minute,
+  then less often, up to every 5 minutes), because USB camera drivers only look for cameras
+  when they start.
   A camera plugged in later is found that way.
 * **Camera device** is only needed to pick one of several cameras of the same kind. Choosing
   another camera clears it (but not choosing **Started by the INDI server**, where it may be

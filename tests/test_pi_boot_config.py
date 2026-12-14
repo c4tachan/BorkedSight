@@ -129,6 +129,16 @@ class BootConfigTest(unittest.TestCase):
         self.assertFalse((self.boot / "config.txt.orig").exists())
         self.assertFalse((self.boot / "cmdline.txt.orig").exists())
 
+    def test_lines_added_after_a_model_section_apply_to_every_model(self):
+        # A hand-edited card ending in [pi4]: lines added below it would only count on a Pi 4
+        _, config, _ = self.run_script(STOCK_CONFIG + "\n[pi4]\narm_boost=1\n")
+        cfg = lines(config)
+        tail = cfg[cfg.index("arm_boost=1") + 1:]
+        self.assertEqual(tail[0], "[all]")
+        self.assertIn("enable_uart=1", tail)
+        self.assertEqual(cfg.count("[all]"), lines(STOCK_CONFIG).count("[all]") + 1)
+        self.assertEqual(self.rerun()[0], "")
+
     def test_camera_detection_added_when_missing(self):
         out, config, _ = self.run_script(STOCK_CONFIG.replace("camera_auto_detect=1\n", ""))
         self.assertIn("camera_auto_detect=1", lines(config))

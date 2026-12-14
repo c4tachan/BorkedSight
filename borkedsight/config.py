@@ -5,7 +5,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 from pathlib import Path
+
+# What camera.driver may be: an INDI driver's program name, nothing that could add an option
+# or another command to indiserver's FIFO (drivers.py). The Settings page only offers
+# CAMERA_DRIVERS; others come from a hand-edited config file.
+DRIVER_NAME = re.compile(r"indi_[A-Za-z0-9_.-]+")
 
 # The guide cameras BorkedSight can start the INDI driver of (drivers.py), for the Settings
 # page's Camera choice: driver -> what the page shows.

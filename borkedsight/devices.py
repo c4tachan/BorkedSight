@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from .config import DRIVER_NAME
 from .coords import separation_deg
 from .indi import ALERT, BUSY, IndiClient, IndiError
 
@@ -380,6 +381,10 @@ class Camera:
 
     def identify(self) -> str:
         """Find the camera's INDI device name without connecting it."""
+        driver = self.cfg.get("driver")
+        if driver and not (isinstance(driver, str) and DRIVER_NAME.fullmatch(driver)):
+            raise DeviceError(f"camera.driver {driver!r} isn't an INDI driver's name (indi_...): "
+                              f"choose the camera on the Settings page")
         if self.device is None or self.device not in self.client.devices():
             self.device = _pick_device(self.client, CCD_INTERFACE, "CCD_EXPOSURE",
                                        self.cfg.get("device"), "camera", self.cfg.get("driver"))
