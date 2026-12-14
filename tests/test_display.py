@@ -4,13 +4,14 @@ import asyncio
 import os
 import struct
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from borkedsight import display
+from borkedsight import centering, display
 from borkedsight.centering import Controller
 from borkedsight.config import load_config
 from borkedsight.display import (Frame, Oled, Screen, StatusDisplay, WIDTH, _FONT, format_angle, format_pos,
@@ -251,6 +252,47 @@ class ScreenTests(unittest.TestCase):
         s = self.screen()
         self.assertEqual(s.lines, [f"to {format_pos((3.0, 30.0))}", "10.0\N{DEGREE SIGN} to go"])
         self.assertTrue(s.working)
+
+    def test_named_target_shows_by_name(self):
+        # The planetarium's gotos carry the object's name (issue #15)
+        self.ctl.state, self.ctl.target, self.ctl.target_label = "slewing", (3.0, 30.0), "Vega"
+        self.assertEqual(self.screen().lines, ["to Vega", "10.0\N{DEGREE SIGN} to go"])
+        self.ctl.phase = "settling"
+        self.assertEqual(self.screen().lines[0], "Vega settling")
+        self.ctl.state, self.ctl.step, self.ctl.phase = "centering", (2, 5), "exposing"
+        self.assertEqual(self.screen().lines[0], "Vega 2/5 exposing")
+        self.ctl.state, self.ctl.error_arcsec = "centered", 12.0
+        self.assertEqual(self.screen().lines[0], 'Vega 12" off')
+
+    def test_long_names_are_shortened_to_keep_the_next_line_in_view(self):
+        self.ctl.target, self.ctl.target_label = (3.0, 30.0), "NGC 7000 North America Nebula"
+        expect = {("slewing", ""): "to NGC 7000 North",
+                  ("slewing", "settling"): "NGC 7000 settling",
+                  ("centering", "correcting"): "3/5 correcting",      # "NGC" alone would mislead
+                  ("centered", ""): "NGC 7000 1.6' off"}
+        for (state, phase), first in expect.items():
+            self.ctl.state, self.ctl.phase, self.ctl.step, self.ctl.error_arcsec = state, phase, (3, 5), 95.0
+            s = self.screen()
+            self.assertEqual(s.lines[0], first, state)
+            self.assertEqual(len([r for line in s.lines for r in textwrap.wrap(line, display.COLUMNS)]),
+                             len([line for line in s.lines if line]))       # one row each
+
+    def test_short_name_keeps_whole_words(self):
+        self.assertEqual(display.short_name("Vega", 21), "Vega")
+        self.assertEqual(display.short_name("Andromeda Galaxy", 10), "Andromeda")
+        self.assertEqual(display.short_name("Andromeda Galaxy", 8), "")       # not "Andromed"
+        self.assertEqual(display.short_name("NGC 7000", 7), "")              # not "NGC 70", nor "NGC"
+        self.assertEqual(display.short_name("M 31", 3), "")
+        self.assertEqual(display.short_name("M 31", 4), "M 31")
+
+    def test_unnamed_targets_show_coordinates(self):
+        # Star-chart apps and the control page's Goto send coordinates only
+        for label in ("", centering.APP_TARGET, centering.MANUAL_TARGET):
+            self.ctl.state, self.ctl.target, self.ctl.target_label = "slewing", (3.0, 30.0), label
+            self.assertEqual(self.ctl.target_name, "")
+            self.assertEqual(self.screen().lines[0], f"to {format_pos((3.0, 30.0))}")
+            self.ctl.state, self.ctl.error_arcsec = "centered", 12.0
+            self.assertEqual(self.screen().lines[0], '12" off')
 
     def test_solve_here(self):
         async def scenario():

@@ -11,6 +11,7 @@ import ssl
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .centering import MANUAL_TARGET
 from .coords import j2000_to_jnow, parse_sexagesimal
 
 log = logging.getLogger(__name__)
@@ -169,7 +170,7 @@ class WebServer:
                 return _json({"ok": False, "error": str(e)}, 400)
         if action == "goto":
             ra, dec = _coords(args)
-            err = self.ctl.goto(ra, dec, label=args.get("label", "manual"))
+            err = self.ctl.goto(ra, dec, label=args.get("label", MANUAL_TARGET))
         elif action == "center":
             err = self.ctl.center()
         elif action == "focus":

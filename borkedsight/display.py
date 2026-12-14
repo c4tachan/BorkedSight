@@ -159,7 +159,7 @@ def status_screen(ctl, indi, address: str, now: float) -> Screen:
     if ctl.last_motion <= ctl.state_time:
         if state == "centered":
             off = f"{format_angle(ctl.error_arcsec)} off" if ctl.error_arcsec is not None else ""
-            return Screen("CENTERED", [off, where])
+            return Screen("CENTERED", [_with_name(ctl.target_name, off), where])
         if state == "aligned":
             return Screen("ALIGNED", [ctl.detail])
         if state == "calibrated":            # the pixel numbers are for the web page
@@ -178,24 +178,47 @@ def status_screen(ctl, indi, address: str, now: float) -> Screen:
     return Screen("READY", [where, address])
 
 
+def short_name(name: str, room: int) -> str:
+    """As much of a target's name as fits in `room` characters, in whole words, or "".
+
+    Never part of a word, nor a catalogue's prefix without its number: "NGC 70" or "M" for
+    NGC 7000 or M 31 would name another object, or none.
+    """
+    words = name.split()
+    kept = list(words)
+    while kept and len(" ".join(kept)) > room:
+        kept.pop()
+    if len(kept) == 1 < len(words) and words[1][:1].isdigit():
+        kept = []
+    return " ".join(kept)
+
+
+def _with_name(name: str, rest: str) -> str:
+    """`name rest` on one line, the name shortened to fit: the line below stays in view."""
+    short = short_name(name, COLUMNS - len(rest) - 1 if rest else COLUMNS)
+    return f"{short} {rest}".strip() if short else rest
+
+
 def _working_lines(ctl) -> list[str]:
     if ctl.state == "focusing":
         frame = ctl.frame or {}
         if frame.get("hfr") is None or frame.get("best_hfr") is None:
             return ["looking for stars"]
         return [f"HFR {frame['hfr']:.2f} best {frame['best_hfr']:.2f}", f"{frame.get('stars', '?')} stars"]
+    name = ctl.target_name                # the planetarium's targets have one
     if ctl.state == "slewing":
         pos = ctl.reported_position()
         if ctl.phase:                        # arrived, and waiting for the mount to settle
-            return [ctl.phase, format_pos(pos)]
+            return [_with_name(name, ctl.phase), format_pos(pos)]
         togo = ""
         if pos and ctl.target:
             togo = f"{format_angle(separation_deg(*pos, *ctl.target) * 3600)} to go"
-        return [f"to {format_pos(ctl.target)}" if ctl.target else "", togo]
+        to = f"to {short_name(name, COLUMNS - 3) or format_pos(ctl.target)}"
+        return [to if ctl.target else "", togo]
     if ctl.state == "centering":
         n, of = ctl.step
         off = f"last solve {format_angle(ctl.error_arcsec)} off" if ctl.error_arcsec is not None else ""
-        return [f"{n}/{of} {ctl.phase}", off]
+        return [_with_name(name, f"{n}/{of} {ctl.phase}"), off]
     return [ctl.phase or ctl.detail]
 
 
