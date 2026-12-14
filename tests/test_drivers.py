@@ -428,6 +428,16 @@ class DriverManagerTest(unittest.TestCase):
             self.assertIn("isn't an INDI driver's name", m.status()["state"])
             self.assertIsNone(m.status()["label"])
 
+    def test_odd_driver_name_still_stops_an_earlier_choice(self):
+        self.listen()
+        self.started_file().write_text("indi_asi_ccd\n")
+        add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+        m = DriverManager(self.client, "svbony", self.fifo)
+        self.run_manager(m, lambda: asyncio.sleep(0.15))
+        self.assertEqual(self.written(), "stop indi_asi_ccd\n")
+        self.assertEqual(m.status()["driver"], "svbony")
+        self.assertIn("isn't an INDI driver's name", m.status()["state"])
+
     def test_indiserver_not_reading(self):
         m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)    # nobody listens
 

@@ -172,17 +172,39 @@ function renderForm(values) {
     }).join('') + '</section>').join('');
   for (const el of $('form').querySelectorAll('input, select, textarea'))
     el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', changed);
-  // A device name is the old camera's: the new kind of camera is found without one. Not
-  // for "Started by the INDI server", where the name may be what picks the guide camera.
+  // A device name is the old camera's: the new kind of camera is found without one. Back
+  // on the camera the form was filled with, or on "Started by the INDI server" (where the
+  // name may be what picks the guide camera), the name comes back.
   const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
   if (camera && device) {
-    const loaded = device.value;
+    rememberCamera();
     camera.addEventListener('change', () => {
-      device.value = JSON.parse(camera.value) === null ? loaded : '';
+      const back = camera.value === 'null' || camera.value === camera.dataset.loaded;
+      device.value = back ? camera.dataset.device : '';
       changed();
     });
   }
   changed();
+}
+
+function rememberCamera() {
+  const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
+  if (camera && device) {
+    camera.dataset.loaded = camera.value;
+    camera.dataset.device = device.value;
+  }
+}
+
+function setChoice(f, el, v) {
+  // A camera driver from a config file that the list doesn't have (a profile's)
+  if (f.file_values && v != null && !f.choices.includes(v)
+      && ![...el.options].some(o => o.value === JSON.stringify(v))) {
+    const o = document.createElement('option');
+    o.value = JSON.stringify(v);
+    o.textContent = choiceLabel(f, v);
+    el.appendChild(o);
+  }
+  el.value = JSON.stringify(v);
 }
 
 function read(f) {
@@ -283,9 +305,10 @@ async function loadProfile() {
   for (const f of C.fields) {  // ...then fill in the profile
     const el = $(idFor(f.path)), v = j.values[f.path];
     if (f.kind === 'bool') el.checked = !!v;
-    else if (f.kind === 'choice') el.value = JSON.stringify(v);
+    else if (f.kind === 'choice') setChoice(f, el, v);
     else el.value = show(v);
   }
+  rememberCamera();
   $('pname').value = chosen();
   changed();
   message(`Loaded "${chosen()}" into the form: Save to use it.`);

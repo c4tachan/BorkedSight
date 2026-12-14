@@ -160,15 +160,18 @@ class DriverManager:
         self.handed_over = False    # the chosen Pi camera driver was stopped before its restart
         self.last_note = None       # with no driver chosen: the last thing logged
         self.connected_at = 0.0
+        self.installed: dict[str, bool] = {}   # _installed's answers on this connection
+        self.configured = self.driver           # as the config says, for status()
         self.valid = self.driver is None or (isinstance(self.driver, str)
                                              and bool(DRIVER_NAME.fullmatch(self.driver)))
         if not self.valid:
             self.state = f"not started: {self.driver!r} isn't an INDI driver's name (indi_...)"
             log.warning("Camera driver: %s", self.state)
+            self.driver = None      # as if none were chosen: earlier choices' drivers still stop
 
     def status(self) -> dict:
-        return {"driver": self.driver,
-                "label": CAMERA_DRIVERS.get(self.driver) if isinstance(self.driver, str) else None,
+        return {"driver": self.configured,
+                "label": CAMERA_DRIVERS.get(self.driver) if self.driver else None,
                 "state": self.state}
 
     def _set(self, state: str, level: int = logging.INFO) -> None:
@@ -187,11 +190,12 @@ class DriverManager:
 
     def _installed(self, driver: str) -> bool:
         """Whether this box has the driver's program: on the PATH, or where the INDI server's
-        own list says (/opt/indi_pylibcamera/bin/indi_pylibcamera)."""
-        if shutil.which(driver) is not None:
-            return True
-        path = self._spelling(driver)
-        return "/" in path and os.access(path, os.X_OK)
+        own list says (/opt/indi_pylibcamera/bin/indi_pylibcamera). Asked once a connection:
+        the second way reads /proc."""
+        if driver not in self.installed:
+            path = self._spelling(driver) if shutil.which(driver) is None else None
+            self.installed[driver] = path is None or ("/" in path and os.access(path, os.X_OK))
+        return self.installed[driver]
 
     def can_start(self) -> bool:
         return self.fifo is not None and os.path.exists(self.fifo)
@@ -200,7 +204,7 @@ class DriverManager:
         """Keep the chosen camera's driver running on the INDI server. With none chosen,
         only stop the ones BorkedSight started for an earlier choice."""
         # With none chosen, only BorkedSight's own INDI server matters; its FIFO may come later
-        if not self.valid or (self.driver is None and self.fifo is None):
+        if self.driver is None and self.fifo is None:
             return
         connection = None
         settled_at = next_try = 0.0
@@ -214,7 +218,8 @@ class DriverManager:
                 connection = self.indi.connections
                 settled_at = next_try = now + SETTLE_S
                 self.connected_at = now
-                self.starts, self.stopped = 0, set()
+                self.starts, self.stopped, self.installed = 0, set(), {}
+                self.handover, self.handed_over = None, False
                 if self.driver is not None:
                     self._set("connected; looking at the INDI server's drivers")
             if now >= settled_at:
