@@ -2,7 +2,8 @@ name: Raspberry Pi image
 
 # Manual run (Actions tab > Raspberry Pi image > Run workflow): the image is a download on
 # the run's page for 14 days. A version tag (git tag v0.1.0 && git push origin v0.1.0):
-# the image is attached to a GitHub release for that tag.
+# the image is attached to a GitHub release for that tag. Either way the planetarium is
+# built first (planetarium.yml) and installed in the image.
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +21,13 @@ permissions:
   contents: write          # create the release on tag pushes
 
 jobs:
+  # Stellarium Web Engine for the web page's planetarium (about a minute). On a version tag
+  # this also attaches planetarium.tar.gz to the release.
+  planetarium:
+    uses: ./.github/workflows/planetarium.yml
+
   image:
+    needs: planetarium
     runs-on: ubuntu-24.04-arm      # native 64-bit ARM: no emulation needed
     timeout-minutes: 150
     steps:
@@ -43,6 +50,12 @@ jobs:
           key: indi-${{ hashFiles('deploy/pi/build-indi.sh') }}-none
           restore-keys: indi-${{ hashFiles('deploy/pi/build-indi.sh') }}-
 
+      - name: Download the planetarium
+        uses: actions/download-artifact@v8
+        with:
+          name: planetarium
+          path: planetarium
+
       - name: Build the image
         env:
           BASE_URL: ${{ inputs.base_url }}
@@ -51,7 +64,9 @@ jobs:
           echo "NAME=$name" >> "$GITHUB_ENV"
           if [ -n "$BASE_URL" ]; then export BASE_URL; else unset BASE_URL; fi
           export INDI_CACHE="$PWD/indi-cache/indi.tar.gz"
-          sudo --preserve-env=BASE_URL,INDI_CACHE sh deploy/image/build-image.sh "$name"
+          (cd planetarium && sha256sum -c planetarium.tar.gz.sha256)
+          export PLANETARIUM_TARBALL="$PWD/planetarium/planetarium.tar.gz"
+          sudo --preserve-env=BASE_URL,INDI_CACHE,PLANETARIUM_TARBALL sh deploy/image/build-image.sh "$name"
           sudo chown -R "$(id -u):$(id -g)" indi-cache
           echo "INDI_KEY=indi-${{ hashFiles('deploy/pi/build-indi.sh') }}-$(sha256sum indi-cache/indi.tar.gz | cut -c1-16)" >> "$GITHUB_ENV"
 
@@ -97,12 +112,12 @@ jobs:
 
           See "Ready-made Raspberry Pi image" in the README for what's inside and how to configure it.
 
-          \`planetarium.tar.gz\` is the web page's planetarium (Stellarium Web Engine, AGPL v3, and its
-          sky data); see "Planetarium" in the README to install it.
+          The image has the web page's planetarium (Stellarium Web Engine, AGPL v3, and its sky data).
+          \`planetarium.tar.gz\` is the same, for other boxes; see "Planetarium" in the README to install it.
           EOF
           files="BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest $NAME.img.xz $NAME.img.xz.sha256"
-          # The planetarium workflow may have made the release, before this or between the
-          # check and the create (then the create fails): either way, fill it in.
+          # The planetarium job made the release (it runs first): fill it in. If it didn't,
+          # create it; if that fails because it appeared meanwhile, fill it in.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
              || ! gh release create "$GITHUB_REF_NAME" $pre --title "BorkedSight $GITHUB_REF_NAME" \
                   --notes-file notes.md $files; then

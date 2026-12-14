@@ -4,8 +4,9 @@
 #   sh tools/install-planetarium.sh [DEST]
 #
 # DEST is planetarium.dir in config.json, by default <data_dir>/planetarium
-# (~/.local/share/borkedsight/planetarium; /var/lib/borkedsight/planetarium for the Pi's
-# _borkedsight user). Run it as the user that can write there.
+# (~/.local/share/borkedsight/planetarium; for the Pi image's _borkedsight user, whose home
+# is /var/lib/borkedsight, /var/lib/borkedsight/.local/share/borkedsight/planetarium).
+# Run it as the user BorkedSight runs as.
 #
 # The engine is C compiled to WebAssembly with Emscripten. It's built in the emscripten/emsdk
 # Docker image the engine's own project uses, so this needs Docker and the internet once.
@@ -19,6 +20,11 @@
 # 3 about 12 MB (52"/pixel), 4 about 50 MB (26"), 5 about 200 MB (13"); 0 none. Default 4.
 # Phones with internet load finer detail online (planetarium.dss_url).
 #
+# The Raspberry Pi image has the planetarium but not the sky photos. PHOTOS_ONLY=1 downloads
+# just those, into a DEST that already has the engine:
+#
+#   PHOTOS_ONLY=1 sh tools/install-planetarium.sh [DEST]
+#
 # Stellarium Web Engine is licensed under the GNU AGPL v3 (BorkedSight is MIT). It runs
 # unmodified, in the browser, as a separate program; its licence and the exact source it was
 # built from are installed next to it, in DEST/LICENSE-AGPL-3.0.txt and DEST/SOURCE.
@@ -31,8 +37,12 @@ DEST=${1:-$HOME/.local/share/borkedsight/planetarium}
 TARBALL=${TARBALL:-}
 DSS_ORDER=${DSS_ORDER:-4}
 DSS_URL=${DSS_URL:-https://data.stellarium.org/surveys/dss}
+PHOTOS_ONLY=${PHOTOS_ONLY:-}
 
-if [ -z "$TARBALL" ]; then
+if [ -n "$PHOTOS_ONLY" ]; then
+    [ -e "$DEST/stellarium-web-engine.wasm" ] \
+        || { echo "No planetarium in $DEST to add sky photos to: install it first (without PHOTOS_ONLY)"; exit 1; }
+elif [ -z "$TARBALL" ]; then
     command -v docker >/dev/null || { echo "Docker is needed to build the engine (or set TARBALL=...)"; exit 1; }
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
@@ -63,8 +73,10 @@ if [ -z "$TARBALL" ]; then
     echo "Built $TARBALL"
 fi
 
-mkdir -p "$DEST"
-tar -xzf "$TARBALL" -C "$DEST"
+if [ -z "$PHOTOS_ONLY" ]; then
+    mkdir -p "$DEST"
+    tar -xzf "$TARBALL" -C "$DEST"
+fi
 for f in stellarium-web-engine.js stellarium-web-engine.wasm skydata/stars/properties; do
     [ -e "$DEST/$f" ] || { echo "Missing $DEST/$f: is $TARBALL a planetarium build?"; exit 1; }
 done
