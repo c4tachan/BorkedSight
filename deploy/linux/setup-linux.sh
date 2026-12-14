@@ -95,7 +95,14 @@ EOF
     sudo systemctl enable indiserver borkedsight
 fi
 
-[ -f "$REPO/config.json" ] || { cp "$HERE/config.example.json" "$REPO/config.json"; echo "created $REPO/config.json"; }
+if [ ! -f "$REPO/config.json" ]; then
+    cp "$HERE/config.example.json" "$REPO/config.json"
+    # Ekos's INDI server starts the camera's driver: BorkedSight can't, so it mustn't
+    # look only for SVBONY's camera
+    [ "${SKIP_INDISERVER:-}" = 1 ] \
+        && sed -i 's/"driver": "indi_svbony_ccd"/"driver": null/' "$REPO/config.json"
+    echo "created $REPO/config.json"
+fi
 
 say "Firewall"
 if command -v ufw >/dev/null && sudo ufw status 2>/dev/null | grep -q "Status: active"; then

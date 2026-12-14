@@ -757,6 +757,21 @@ class SerialMountTests(unittest.TestCase):
         self.assertAlmostEqual(first, 1.8, delta=0.3)      # aimed at 60%: 1.8 s at 1 deg/s, not 3 s
         self.assertAlmostEqual(second, 1.5, delta=0.3)
 
+    def test_nudge_at_a_guessed_speed_takes_a_slow_handset(self):
+        # Weak batteries: FIND at a sixth of the guess is slow, not stuck
+        async def go():
+            m, h = make()
+            h.move_speeds["RM"] = 0.08
+            try:
+                moved = await m.nudge_altaz(1.5, 0.0)
+                return moved[0], m._nudge_rate.get(("alt", "FIND"))
+            finally:
+                await m.close()
+
+        moved, learned = run(go())
+        self.assertAlmostEqual(moved, 0.144, delta=0.05)          # 1.8 s at 0.08 deg/s
+        self.assertAlmostEqual(learned, 0.08, delta=0.02)
+
     def test_nudge_reports_a_handset_that_does_not_move(self):
         async def go():
             m, h = make()

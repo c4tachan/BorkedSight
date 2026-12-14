@@ -775,7 +775,10 @@ class SerialLx200Mount:
         moved = {"alt": after[0] - before[0] - drift_alt,
                  "az": (after[1] - before[1] - drift_az + 180.0) % 360.0 - 180.0}
         expected = sum(abs(self._nudge_speed(a, rate)) * s for a, (_, s, _) in plan.items())
-        if expected > 0.02 and sum(abs(moved[a]) for a in plan) < 0.2 * expected:
+        # A speed still guessed may be far off (a slower handset, weak batteries): only well
+        # under it is a stall. A tenth is also the slowest the learning below believes.
+        stall = 0.2 if all((a, rate) in self._nudge_rate for a in plan) else 0.1
+        if expected > 0.02 and sum(abs(moved[a]) for a in plan) < stall * expected:
             raise DeviceError(f"the handset didn't move for a nudge at {rate} "
                               f"(alt {moved['alt']:+.3f}, az {moved['az']:+.3f} deg)")
         for axis, (_, secs, sign) in plan.items():

@@ -66,7 +66,9 @@ class CameraByDriverTest(unittest.TestCase):
         with self.assertRaisesRegex(DeviceError, "several cameras"):
             self.pick()
         remove_device(self.client, "pylibcamera Main")
-        self.assertEqual(self.pick(), "SVBONY SV905C")      # the only camera
+        with self.assertLogs("borkedsight.devices", "WARNING") as logs:
+            self.assertEqual(self.pick(), "SVBONY SV905C")      # the only camera...
+        self.assertIn("the only one", logs.output[0])          # ...maybe not the guide camera
 
 
 @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs (Linux)")
@@ -91,6 +93,13 @@ class DriverManagerTest(unittest.TestCase):
             time.monotonic() - self.since[name] if name in self.since else None))
         p.start()
         self.addCleanup(p.stop)
+        self.own = set()                # the INDI server's own DRIVERS (None: can't be told)
+        p = mock.patch.object(drivers, "server_drivers", lambda fifo: self.own)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def started_file(self) -> Path:
+        return Path(self.fifo).with_name("started")
 
     def listen(self):
         """Be indiserver: read the FIFO."""
@@ -149,7 +158,7 @@ class DriverManagerTest(unittest.TestCase):
 
     def test_driver_started_for_the_camera_chosen_before_is_stopped(self):
         self.listen()
-        Path(self.fifo).with_name("started").write_text("indi_svbony_ccd\n")
+        self.started_file().write_text("indi_svbony_ccd\n")
         add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
         m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
 
@@ -158,8 +167,7 @@ class DriverManagerTest(unittest.TestCase):
             self.assertEqual(self.written(), "stop indi_svbony_ccd\n"
                              "stop indi_asi_ccd\nstart indi_asi_ccd\n")
         self.run_manager(m, steps)
-        self.assertEqual(Path(self.fifo).with_name("started").read_text(),
-                         "indi_svbony_ccd\nindi_asi_ccd\n")
+        self.assertEqual(self.started_file().read_text(), "indi_asi_ccd\n")
 
     def test_pi_camera_driver_that_shows_up_late_is_stopped(self):
         # indi_pylibcamera can take longer than SETTLE_S to define its device
@@ -179,6 +187,7 @@ class DriverManagerTest(unittest.TestCase):
     def test_driver_still_starting_up_is_not_restarted(self):
         # From the INDI server's own list, slow to define its device (indi_pylibcamera)
         self.listen()
+        self.own = {"indi_gpsd", "indi_pylibcamera"}
         self.since["indi_pylibcamera"] = time.monotonic() - drivers.STARTUP_S + 0.2
         m = DriverManager(self.client, "indi_pylibcamera", self.fifo)
 
@@ -190,7 +199,38 @@ class DriverManagerTest(unittest.TestCase):
             self.assertEqual(self.written(), "stop indi_pylibcamera\nstart indi_pylibcamera\n")
         self.run_manager(m, steps)
         # ...but it's the INDI server's, so a later camera choice doesn't stop it
-        self.assertFalse(Path(self.fifo).with_name("started").exists())
+        self.assertFalse(self.started_file().exists())
+
+    def test_driver_is_noted_as_borkedsights_only_when_the_servers_list_is_known(self):
+        self.listen()
+        self.own = None                 # /proc hides indiserver
+        m = DriverManager(self.client, "indi_asi_ccd", self.fifo)
+        self.run_manager(m, lambda: asyncio.sleep(0.1))
+        self.assertIn("start indi_asi_ccd", self.written())
+        self.assertFalse(self.started_file().exists())
+
+    def test_driver_started_earlier_without_a_camera_is_stopped(self):
+        # It found no camera, so it shows no device, but it still runs
+        self.listen()
+        self.started_file().write_text("indi_asi_ccd\n")
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_asi_ccd\n")
+        self.run_manager(m, steps)
+        self.assertEqual(self.started_file().read_text(), "")
+
+    def test_noted_driver_now_in_the_servers_list_is_left_running(self):
+        self.listen()
+        self.started_file().write_text("indi_asi_ccd\n")
+        self.own = {"indi_asi_ccd"}
+        add_device(self.client, "ZWO CCD ASI2600MC", "indi_asi_ccd")
+        add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+        self.run_manager(m, lambda: asyncio.sleep(0.15))
+        self.assertEqual(self.written(), "")
 
     def test_none_chosen_stops_what_borkedsight_started(self):
         self.listen()
@@ -317,11 +357,13 @@ class DriverManagerTest(unittest.TestCase):
 
     def test_odd_driver_name_from_a_hand_edited_config_is_never_written(self):
         self.listen()
-        for name in ("indi_svbony_ccd\nstart indi_x", "indi_asi_ccd -n x", "rm", "../indi_x", True, 5):
+        for name in ("indi_svbony_ccd\nstart indi_x", "indi_asi_ccd -n x", "rm", "../indi_x",
+                     True, 5, ["indi_asi_ccd"], {"a": 1}):
             m = DriverManager(self.client, name, self.fifo)
             self.run_manager(m, lambda: asyncio.sleep(0.15))
             self.assertEqual(self.written(), "", name)
             self.assertIn("isn't an INDI driver's name", m.status()["state"])
+            self.assertIsNone(m.status()["label"])
 
     def test_indiserver_not_reading(self):
         m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)    # nobody listens
@@ -330,6 +372,12 @@ class DriverManagerTest(unittest.TestCase):
             await asyncio.sleep(0.15)
             self.assertIn("isn't running", m.status()["state"])
         self.run_manager(m, steps)
+
+    def test_indiserver_command_line(self):
+        self.assertEqual(drivers.indiserver_drivers(
+            ["/usr/bin/indiserver", "-v", "-f", "/run/borkedsight-indi/fifo", "-p", "7624",
+             "indi_eqmod_telescope", "/usr/bin/indi_gpsd", "-r", "5"]),
+            ["indi_eqmod_telescope", "indi_gpsd"])
 
     def test_process_age_finds_this_process(self):
         if not os.path.exists("/proc/self/cmdline"):

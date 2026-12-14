@@ -383,7 +383,12 @@ class Camera:
         if self.device is None or self.device not in self.client.devices():
             self.device = _pick_device(self.client, CCD_INTERFACE, "CCD_EXPOSURE",
                                        self.cfg.get("device"), "camera", self.cfg.get("driver"))
-            log.info("Using camera %s", self.device)
+            if self.cfg.get("device") or self.cfg.get("driver"):
+                log.info("Using camera %s", self.device)
+            else:
+                # Maybe not the guide camera: the imaging camera, with the guide one unplugged
+                log.warning("Using camera %s, the only one on the INDI server: choose the camera "
+                            "on the Settings page (or set camera.device) to be sure", self.device)
         return self.device
 
     async def resolve(self) -> str:
