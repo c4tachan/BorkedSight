@@ -42,6 +42,12 @@
   #state { font-size:13px; cursor:pointer; }
   #state b { color:var(--hi); }
   .err { color:var(--hi); }
+  /* While the joystick is open the bottom panels keep only the target's name, one status line
+     and the buttons (Sync and Calibrate come right after centering; Stop), so on a small phone
+     (iPhone mini) the pad still fits above them. */
+  body.joy-open #selinfo, body.joy-open #scope, body.joy-open #site, body.joy-open #fovs,
+  body.joy-open #credits { display:none; }
+  body.joy-open #state, body.joy-open #selname { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #missing { position:fixed; inset:110px 12px auto; display:none; }
   #missing code { color:var(--hi); }
 </style>
@@ -173,7 +179,7 @@ function stopMount() {
 }
 
 // The joystick and its round button sit just above the bottom panels, whose height changes
-// with what's selected.
+// with what's selected, and shrinks while the joystick is open.
 new ResizeObserver(() => document.documentElement.style.setProperty('--barh', $('bottom').offsetHeight + 'px'))
   .observe($('bottom'));
 

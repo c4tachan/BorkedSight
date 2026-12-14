@@ -9,12 +9,18 @@
 #joy { position: fixed; left: 0; right: 0; bottom: var(--barh); z-index: 10; pointer-events: none; }
 #joy > div { pointer-events: auto; max-width: 480px; margin: 0 auto; padding: 12px 16px 12px;
              background: var(--joy-bg, rgba(20, 0, 0, .86)); border: 1px solid var(--line); border-bottom: none;
-             border-radius: 14px 14px 0 0; max-height: calc(100vh - var(--barh) - 8px); overflow-y: auto; }
+             border-radius: 14px 14px 0 0; max-height: calc(100vh - var(--barh) - 8px); overflow-y: auto;
+             /* dvh: the height left by the browser's toolbars. iPhone Safari's vh is the height
+                with them hidden, so the panel's top, with the pad, went off the screen. */
+             max-height: calc(100dvh - var(--barh) - 8px); }
 #joy h2 { display: flex; justify-content: space-between; align-items: center; }
 #joy h2 button { padding: 4px 12px; font-size: 13px; letter-spacing: 0; text-transform: none; }
 #joy:not([hidden]) ~ #joybtn { display: none; }   /* the panel has its own Close */
 /* Touch anywhere on the pad; that spot is the centre, drag to move. */
-#pad { position: relative; width: min(100%, 280px, 45vh); aspect-ratio: 1; margin: 0 auto; border-radius: 50%;
+/* As big as fits above the bar with the rest of the panel (about 170px; the hint goes on a
+   short screen), so the whole pad shows without scrolling on a small phone. */
+#pad { position: relative; width: min(100%, 280px, 45vh);
+       width: min(100%, 280px, max(140px, calc(100dvh - var(--barh) - 180px))); aspect-ratio: 1; margin: 0 auto; border-radius: 50%;
        border: 1px solid var(--dim); background: radial-gradient(circle, var(--line) 0 3%, rgba(0,0,0,.35) 3.5%);
        touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #pad.active { border-color: var(--fg); }
@@ -35,4 +41,5 @@
 #joy .checks { display: flex; gap: 16px; color: var(--dim); margin-top: 4px; }
 #joy .checks input { width: auto; }
 #joy .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
+@media (max-height: 740px) { #joy .hint { display: none; } }   /* the pad needs the room */
 #joybtn { color: var(--fg); cursor: pointer; }

@@ -475,7 +475,8 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine):
 * **Scope** keeps the view on the telescope; **Stop** stops the mount.
 * The round button at the bottom right opens the same **joystick** as on the control page
   (with the same top speed and N/S, E/W flips), for centering a star before Sync or
-  Calibrate.
+  Calibrate. While it's open the panels below keep only their buttons, the target's name and
+  the state line, so it fits on a small phone such as an iPhone mini.
 * **Motion** looks around by pointing the phone at the sky. It needs the
   [HTTPS](#web-page-ports-and-https) page; over http the button offers to switch.
 
