@@ -93,7 +93,7 @@ class DriverManagerTest(unittest.TestCase):
             time.monotonic() - self.since[name] if name in self.since else None))
         p.start()
         self.addCleanup(p.stop)
-        self.own = set()                # the INDI server's own DRIVERS (None: can't be told)
+        self.own = {}                   # the INDI server's own DRIVERS (None: can't be told)
         p = mock.patch.object(drivers, "server_drivers", lambda fifo: self.own)
         p.start()
         self.addCleanup(p.stop)
@@ -187,7 +187,7 @@ class DriverManagerTest(unittest.TestCase):
     def test_driver_still_starting_up_is_not_restarted(self):
         # From the INDI server's own list, slow to define its device (indi_pylibcamera)
         self.listen()
-        self.own = {"indi_gpsd", "indi_pylibcamera"}
+        self.own = {"indi_gpsd": "indi_gpsd", "indi_pylibcamera": "indi_pylibcamera"}
         self.since["indi_pylibcamera"] = time.monotonic() - drivers.STARTUP_S + 0.2
         m = DriverManager(self.client, "indi_pylibcamera", self.fifo)
 
@@ -225,7 +225,7 @@ class DriverManagerTest(unittest.TestCase):
     def test_noted_driver_now_in_the_servers_list_is_left_running(self):
         self.listen()
         self.started_file().write_text("indi_asi_ccd\n")
-        self.own = {"indi_asi_ccd"}
+        self.own = {"indi_asi_ccd": "indi_asi_ccd"}
         add_device(self.client, "ZWO CCD ASI2600MC", "indi_asi_ccd")
         add_device(self.client, "SVBONY SV905C", "indi_svbony_ccd")
         m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
@@ -377,7 +377,34 @@ class DriverManagerTest(unittest.TestCase):
         self.assertEqual(drivers.indiserver_drivers(
             ["/usr/bin/indiserver", "-v", "-f", "/run/borkedsight-indi/fifo", "-p", "7624",
              "indi_eqmod_telescope", "/usr/bin/indi_gpsd", "-r", "5"]),
-            ["indi_eqmod_telescope", "indi_gpsd"])
+            {"indi_eqmod_telescope": "indi_eqmod_telescope", "indi_gpsd": "/usr/bin/indi_gpsd"})
+
+    def test_restart_spells_the_driver_as_the_servers_list_does(self):
+        # indiserver matches "stop" against the name as given: a bare name would leave the
+        # first copy running and start a second
+        self.listen()
+        self.own = {"indi_svbony_ccd": "/usr/bin/indi_svbony_ccd"}
+        self.since["indi_svbony_ccd"] = time.monotonic() - drivers.STARTUP_S - 1
+        m = DriverManager(self.client, "indi_svbony_ccd", self.fifo)
+        self.run_manager(m, lambda: asyncio.sleep(0.1))
+        self.assertEqual(self.written(), "stop /usr/bin/indi_svbony_ccd\nstart /usr/bin/indi_svbony_ccd\n")
+        self.assertFalse(self.started_file().exists())
+
+    def test_new_pi_camera_driver_waits_for_the_old_one_to_let_go(self):
+        self.listen()
+        self.since["indi_pylibcamera"] = time.monotonic() - 300      # ignores SIGTERM a while
+        add_device(self.client, "pylibcamera Main", "/opt/indi_pylibcamera/bin/indi_pylibcamera")
+        m = DriverManager(self.client, "indi_libcamera_ccd", self.fifo)
+
+        async def steps():
+            await asyncio.sleep(0.15)
+            self.assertEqual(self.written(), "stop indi_pylibcamera\n")
+            self.assertIn("let go of the camera", m.status()["state"])
+            del self.since["indi_pylibcamera"]                         # gone
+            remove_device(self.client, "pylibcamera Main")
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.written(), "stop indi_libcamera_ccd\nstart indi_libcamera_ccd\n")
+        self.run_manager(m, steps)
 
     def test_process_age_finds_this_process(self):
         if not os.path.exists("/proc/self/cmdline"):

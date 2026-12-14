@@ -615,8 +615,9 @@ nothing else to change:
   up to every 5 minutes, but never in its first minute), because USB camera drivers only look
   for cameras when they start.
   A camera plugged in later is found that way.
-* **Camera device** is only needed to pick one of several cameras of the same kind. Changing
-  the camera clears it.
+* **Camera device** is only needed to pick one of several cameras of the same kind. Choosing
+  another camera clears it (but not choosing **Started by the INDI server**, where it may be
+  what picks the guide camera).
 * The pixel size comes from the camera (the image's FITS header), so leave
   `optics.pixel_size_um` empty unless the camera doesn't give one.
 

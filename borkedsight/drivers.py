@@ -41,10 +41,13 @@ SETTLE_S = 8.0              # after connecting, for running drivers to define th
 RETRY_S = (30, 60, 120, 300)   # restarting a driver that shows no camera: 30 s, then longer
 POLL_S = 2.0
 STARTUP_S = 60.0            # a driver process this young may still be defining its devices
+HANDOVER_S = 15.0           # the longest wait for a stopped Pi camera driver to let the camera go
 # What goes into a FIFO line: an INDI driver's program name, nothing that could add an
 # option or another command (the Settings page only offers CAMERA_DRIVERS; this is for a
 # hand-edited config file).
 DRIVER_NAME = re.compile(r"indi_[A-Za-z0-9_.-]+")
+# A driver as the INDI server's own list spells it, maybe with its path ("stop" must match it)
+DRIVER_PATH = re.compile(r"[A-Za-z0-9_./-]*indi_[A-Za-z0-9_.-]+")
 # Drivers for the Raspberry Pi camera: only one of them can open it at a time
 PI_CAMERA_DRIVERS = frozenset({"indi_libcamera_ccd", "indi_pylibcamera"})
 STARTED_FILE = "started"    # next to the FIFO: the drivers BorkedSight started there
@@ -83,7 +86,8 @@ def process_age(driver: str) -> float | None:
         return None
     ages = []
     for pid, args in _processes():
-        if not any(os.path.basename(a) == driver for a in args[:2]):
+        # [python3, (-u,) .../indi_pylibcamera]: a script's interpreter may come first
+        if not any(os.path.basename(a) == driver for a in args[:3]):
             continue
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
@@ -98,26 +102,28 @@ def process_age(driver: str) -> float | None:
 INDISERVER_VALUE_OPTIONS = frozenset("lmdpufr")
 
 
-def indiserver_drivers(args: list[str]) -> list[str]:
-    """The drivers on an indiserver command line (its DRIVERS list, for indiserver.service)."""
-    out, i = [], 1
+def indiserver_drivers(args: list[str]) -> dict[str, str]:
+    """The drivers on an indiserver command line (its DRIVERS list, for indiserver.service):
+    program name -> as the command line spells it (maybe with its path)."""
+    out, i = {}, 1
     while i < len(args):
         a = args[i]
         if a.startswith("-") and len(a) > 1:
             if len(a) == 2 and a[1] in INDISERVER_VALUE_OPTIONS:
                 i += 1                  # and its value
         else:
-            out.append(os.path.basename(a))
+            out[os.path.basename(a)] = a
         i += 1
     return out
 
 
-def server_drivers(fifo: str) -> set[str] | None:
-    """The drivers the INDI server using `fifo` was started with (not through the FIFO);
-    None if that can't be told (no /proc, or the server's process can't be seen)."""
+def server_drivers(fifo: str) -> dict[str, str] | None:
+    """The drivers the INDI server using `fifo` was started with (not through the FIFO), as
+    indiserver_drivers gives them; None if that can't be told (no /proc, or the server's
+    process can't be seen)."""
     for _, args in _processes():
         if os.path.basename(args[0]) == "indiserver" and fifo in args:
-            return set(indiserver_drivers(args))
+            return indiserver_drivers(args)
     return None
 
 
@@ -130,6 +136,7 @@ class DriverManager:
         self.state = "not started by BorkedSight" if self.driver is None else "waiting for the INDI server"
         self.starts = 0             # times started since its camera was last seen
         self.stopped: set[str] = set()     # other drivers stopped on this connection
+        self.handover: tuple[str, float] | None = None   # (Pi camera driver stopped, wait until)
         self.valid = self.driver is None or (isinstance(self.driver, str)
                                              and bool(DRIVER_NAME.fullmatch(self.driver)))
         if not self.valid:
@@ -185,6 +192,13 @@ class DriverManager:
             return now + RETRY_S[0]
         if now < next_try:
             return next_try
+        if self.handover:
+            other, until = self.handover
+            if now < until and process_age(other) is not None:
+                # Still holding the Pi camera: started now, the new driver couldn't open it
+                self._set(f"waiting for {other} to let go of the camera")
+                return now
+            self.handover = None
         age = process_age(self.driver) if self.can_start() else None
         if age is not None and age < STARTUP_S:
             # Running but still starting up (indi_pylibcamera can take a while, also from the
@@ -208,7 +222,8 @@ class DriverManager:
             self._set(f"not installed on this box (no {self.driver} program)", logging.WARNING)
             return
         first = self.starts == 0
-        if self._write(f"stop {self.driver}\nstart {self.driver}\n"):
+        name = self._spelling(self.driver)
+        if self._write(f"stop {name}\nstart {name}\n"):
             self.starts += 1
             self._remember_started()
             # Only the first few restarts of a driver that finds no camera are worth reading
@@ -236,10 +251,18 @@ class DriverManager:
                 continue                # the INDI server's own: maybe the imaging camera
             log.info("Stopping the camera driver %s (the camera chosen is %s): %s",
                      other, self.driver or "the INDI server's", why)
-            if self._write(f"stop {other}\n"):
+            if self._write(f"stop {self._spelling(other)}\n"):
                 self.stopped.add(other)         # otherwise tried again on the next look
                 if other in started:
                     self._forget_started(other)
+                if other in PI_CAMERA_DRIVERS:
+                    self.handover = (other, time.monotonic() + HANDOVER_S)
+
+    def _spelling(self, driver: str) -> str:
+        """`driver` as the INDI server's own list spells it, for a "stop" that matches it
+        (indiserver compares names as given); just the name if it isn't in that list."""
+        own = (server_drivers(self.fifo) or {}).get(driver, driver)
+        return own if DRIVER_PATH.fullmatch(own) else driver
 
     def _started_path(self) -> str:
         return os.path.join(os.path.dirname(self.fifo), STARTED_FILE)

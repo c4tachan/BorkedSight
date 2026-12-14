@@ -116,7 +116,7 @@ class ConfigStore:
                 continue
             if field["locked"]:
                 continue
-            if field["kind"] == "choice" and value == get_path(base, path, _MISSING):
+            if field.get("file_values") and value == get_path(base, path, _MISSING):
                 # Unchanged: a choice only the file can set (a camera driver the page's list
                 # doesn't have) survives saving the page
                 continue
@@ -193,7 +193,7 @@ class ConfigStore:
         errors = []
         for f in FIELDS:
             # A value the config file has too was set there, so saving the page keeps it
-            if not f["locked"] and (f["kind"] != "choice"
+            if not f["locked"] and (not f.get("file_values")
                                     or values[f["path"]] != get_path(current, f["path"])):
                 try:
                     check_value(f, values[f["path"]])

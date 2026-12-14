@@ -101,7 +101,7 @@ fi
 # Protected management frames off (pmf=1): with NetworkManager's default the Pi Zero 2 W's
 # Wi-Fi chip fails the WPA2 handshake in hotspot mode and phones say the password is wrong.
 # Also fixes hotspots made by earlier versions of this script.
-if ! sudo grep -q '^pmf=' "$NMFILE"; then
+if sudo grep -q '^\[wifi-security\]' "$NMFILE" && ! sudo grep -q '^pmf=' "$NMFILE"; then
     sudo sed -i '/^\[wifi-security\]/a pmf=1' "$NMFILE"
     echo "hotspot: protected management frames turned off (phones couldn't join)"
     [ -z "$LIVE" ] || sudo nmcli connection reload

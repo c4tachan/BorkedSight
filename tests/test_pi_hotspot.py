@@ -58,7 +58,9 @@ class HotspotProfileTest(unittest.TestCase):
     def test_rerun_fixes_an_older_profile(self):
         m = re.search(r"^\s*sudo (sed -i '[^']*pmf=1' )\"\$NMFILE\"$", self.script, re.M)
         self.assertIsNotNone(m, "the line that adds pmf=1 to an existing profile is missing")
-        self.assertIn("if ! sudo grep -q '^pmf=' \"$NMFILE\"", self.script)
+        # Only a profile with a password, and only once
+        self.assertIn("if sudo grep -q '^\\[wifi-security\\]' \"$NMFILE\" && ! sudo grep -q '^pmf=' "
+                      "\"$NMFILE\"", self.script)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "BorkedSight-Hotspot.nmconnection"
             path.write_text(OLD_PROFILE, encoding="utf-8", newline="\n")

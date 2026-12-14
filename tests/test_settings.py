@@ -142,6 +142,12 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.save({"camera.driver": "indi_other_ccd"})
 
+    def test_bad_choice_in_the_file_is_still_reported(self):
+        # Only camera.driver may hold a value outside its choices
+        self.write({"lx200": {"epoch": "J2000"}, "data_dir": str(self.dir / "data")})
+        with self.assertRaisesRegex(ValueError, "Coordinates the app sends"):
+            self.store.save({"lx200.epoch": "J2000"})
+
     def test_bad_values_save_nothing(self):
         before = self.path.read_text(encoding="utf-8")
         with self.assertRaises(ValueError) as e:

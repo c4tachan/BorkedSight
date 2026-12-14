@@ -139,7 +139,7 @@ function control(f, v) {
   if (f.kind === 'choice') {
     // A value set in the config file that the list doesn't have (a camera driver, say) is
     // shown and kept, rather than silently replaced by the first choice
-    const cs = v === undefined || f.choices.includes(v) ? f.choices : [...f.choices, v];
+    const cs = !f.file_values || v === undefined || f.choices.includes(v) ? f.choices : [...f.choices, v];
     return `<select id="${id}"${dis}>` + cs.map(c =>
       `<option value="${esc(JSON.stringify(c))}"${c === v ? ' selected' : ''}>${esc(choiceLabel(f, c))}</option>`).join('') + '</select>';
   }
@@ -172,10 +172,13 @@ function renderForm(values) {
     }).join('') + '</section>').join('');
   for (const el of $('form').querySelectorAll('input, select, textarea'))
     el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', changed);
-  // A device name is the old camera's: the new kind of camera is found without one
+  // A device name is the old camera's: the new kind of camera is found without one. Not
+  // for "Started by the INDI server", where the name may be what picks the guide camera.
   const camera = $(idFor('camera.driver')), device = $(idFor('camera.device'));
   if (camera && device)
-    camera.addEventListener('change', () => { device.value = ''; changed(); });
+    camera.addEventListener('change', () => {
+      if (JSON.parse(camera.value) !== null) { device.value = ''; changed(); }
+    });
   changed();
 }
 

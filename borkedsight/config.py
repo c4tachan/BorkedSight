@@ -189,8 +189,11 @@ def load_config(path: str | None) -> dict:
 # locked: shown but not editable on the web page, because it names a program to run or a
 # directory to write to. Anyone on the network can open the page, so only the file sets them.
 
-def _field(path, kind, label, hint="", *, choices=None, labels=None, null=False, locked=False) -> dict:
+def _field(path, kind, label, hint="", *, choices=None, labels=None, null=False, locked=False,
+           file_values=False) -> dict:
     f = {"path": path, "kind": kind, "label": label, "hint": hint, "null": null, "locked": locked}
+    if file_values:                 # a choice the config file may set outside `choices`: the
+        f["file_values"] = True     # page shows it and saves it unchanged, but can't pick one
     if choices is not None:
         f["choices"] = choices
     if labels is not None:          # what the page shows for each choice
@@ -232,7 +235,8 @@ FIELDS: list[dict] = [
            "BorkedSight starts this camera's INDI driver on the box's own INDI server, and stops "
            "the one it started for the camera chosen before. \"Started by the INDI server\": its driver list "
            "(/etc/default/borkedsight-indi) or Ekos starts it.",
-           choices=[None, *CAMERA_DRIVERS], labels=["Started by the INDI server", *CAMERA_DRIVERS.values()]),
+           choices=[None, *CAMERA_DRIVERS], labels=["Started by the INDI server", *CAMERA_DRIVERS.values()],
+           file_values=True),
     _field("camera.device", "str", "Camera device",
            "Part of the camera's INDI device name, to pick one of several. Empty: the only camera "
            "(of the kind chosen above)", null=True),
