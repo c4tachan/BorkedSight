@@ -253,6 +253,28 @@ class DriverManagerTest(unittest.TestCase):
             self.assertEqual(m.status()["state"], "not started by BorkedSight")
         self.run_manager(m, steps)
 
+    def test_none_chosen_keeps_its_state_when_the_fifo_fails(self):
+        self.started_file().write_text("indi_asi_ccd\n")
+        add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
+        m = DriverManager(self.client, None, self.fifo)          # nobody reads the FIFO
+        self.run_manager(m, lambda: asyncio.sleep(0.15))
+        self.assertEqual(m.status()["state"], "not started by BorkedSight")
+
+    def test_driver_listed_by_a_path_off_the_path_is_installed(self):
+        self.listen()
+        exe = Path(self.fifo).with_name("indi_pylibcamera")
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+        self.own = {"indi_pylibcamera": str(exe)}
+        self.started_file().write_text("indi_libcamera_ccd\n")
+        add_device(self.client, "libcamera Camera", "indi_libcamera_ccd")
+        m = DriverManager(self.client, "indi_pylibcamera", self.fifo)
+        with mock.patch.object(drivers.shutil, "which", lambda name: None):
+            async def steps():
+                await asyncio.sleep(0.1)
+                self.assertEqual(self.written(), f"stop indi_libcamera_ccd\nstop {exe}\nstart {exe}\n")
+            self.run_manager(m, steps)
+
     def test_failed_stop_is_tried_again(self):
         Path(self.fifo).with_name("started").write_text("indi_asi_ccd\n")
         add_device(self.client, "ZWO CCD ASI120MM", "indi_asi_ccd")
@@ -426,6 +448,7 @@ class DriverManagerTest(unittest.TestCase):
                 self.since["indi_asi_ccd"] = time.monotonic()
                 await asyncio.sleep(0.45)               # now given 0.6 s
                 self.assertEqual(self.written(), "")
+                self.assertIn("no camera found yet", m.status()["state"])     # not "starting"
                 await asyncio.sleep(0.3)
                 self.assertEqual(self.written().count("start"), 1)
             self.run_manager(m, steps)

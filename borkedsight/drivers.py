@@ -149,9 +149,19 @@ class DriverManager:
                 "state": self.state}
 
     def _set(self, state: str, level: int = logging.INFO) -> None:
-        if state != self.state:
+        if self.driver is None:     # only stopping earlier choices' drivers: the state stays
+            log.log(level, "Camera drivers: %s", state)
+        elif state != self.state:
             log.log(level, "Camera driver %s: %s", self.driver, state)
             self.state = state
+
+    def _installed(self, driver: str) -> bool:
+        """Whether this box has the driver's program: on the PATH, or where the INDI server's
+        own list says (/opt/indi_pylibcamera/bin/indi_pylibcamera)."""
+        if shutil.which(driver) is not None:
+            return True
+        path = self._spelling(driver)
+        return "/" in path and os.access(path, os.X_OK)
 
     def can_start(self) -> bool:
         return self.fifo is not None and os.path.exists(self.fifo)
@@ -205,10 +215,11 @@ class DriverManager:
         if age is not None and age < startup:
             # Running but still starting up (indi_pylibcamera can take a while, also from the
             # INDI server's own list): a restart now would only kill it
-            self._set("starting")
+            if self.starts == 0:        # after a restart the state says no camera was found
+                self._set("starting")
             return now + startup - age
         if age is not None and self.driver in PI_CAMERA_DRIVERS and not self.handed_over \
-                and shutil.which(self.driver) is not None:
+                and self._installed(self.driver):
             # Stop it first and start it once it has let go of the camera, or the new copy
             # couldn't open it (indi_pylibcamera ignores SIGTERM for a while)
             if self._write(f"stop {self._spelling(self.driver)}\n"):
@@ -229,7 +240,7 @@ class DriverManager:
             self._set("not running, and BorkedSight can't start drivers on this INDI server: "
                       "add it to the INDI server's drivers", logging.WARNING)
             return
-        if shutil.which(self.driver) is None:
+        if not self._installed(self.driver):
             self._set(f"not installed on this box (no {self.driver} program)", logging.WARNING)
             return
         first = self.starts == 0
@@ -247,11 +258,13 @@ class DriverManager:
         """The other cameras' drivers BorkedSight started (an earlier choice; also one that
         found no camera, so shows no device), and any that would hold the Pi camera the
         chosen one needs. Not if the chosen one can't be started."""
-        if not self.can_start() or (self.driver is not None and shutil.which(self.driver) is None):
+        if not self.can_start():
             return
         running = {driver_of(self.indi, d) for d in self.indi.devices()} & set(CAMERA_DRIVERS)
         started = self._started()
         others = (running | started) - {self.driver} - self.stopped
+        if not others or (self.driver is not None and not self._installed(self.driver)):
+            return
         own = server_drivers(self.fifo) if others & started else None
         for other in sorted(others):
             if other in started and other not in (own or ()):

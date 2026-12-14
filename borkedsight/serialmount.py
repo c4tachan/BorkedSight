@@ -917,7 +917,7 @@ class SerialLx200Mount:
         The handset picks the stars (Easy) and slews to each. The screens are read by
         keywords and every new one is reported through progress(text). At each star prompt
         at_star(text), if given, is awaited first (to solve, and center the star with
-        nudge_altaz); if it returns False (it couldn't see the sky there), Scroll Down asks the
+        nudge_altaz); if it returns False (no solve there, or too far off), Scroll Down asks the
         handset for another star, otherwise ENTER accepts this one. Without at_star, ENTER
         is pressed where the handset stopped, so the alignment is only as good as the start
         position (level, facing north).
@@ -987,8 +987,9 @@ class SerialLx200Mount:
                     elif at_star is not None and await at_star(text) is False:
                         skips += 1
                         if skips > MAX_ALIGN_SKIPS:
-                            raise DeviceError(f"couldn't see the sky at {MAX_ALIGN_SKIPS + 1} alignment stars "
-                                              f"in a row ({text!r}); finish it on the handset")
+                            raise DeviceError(f"couldn't use {MAX_ALIGN_SKIPS + 1} alignment stars in a row "
+                                              f"({text!r}: not solved, or too far off to tell the handset; "
+                                              f"the log says which); finish it on the handset")
                         log.info("Mount: alignment prompt %r: asking the handset for another star", text)
                         await self._query(f":EK{SCROLL_DOWN}#", NONE)
                         words, still_since = "", time.monotonic()
