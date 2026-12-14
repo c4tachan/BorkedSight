@@ -15,6 +15,7 @@ function toggleJoy(open) {
   if (!open) jogEnd();            // closing the panel mid-drag stops the mount
   const wasInside = J('joy').contains(document.activeElement);
   J('joy').hidden = !open;
+  document.body.classList.toggle('joy-open', open);   // a page may shrink its panels meanwhile
   J('joybtn').setAttribute('aria-expanded', open ? 'true' : 'false');
   // Keyboard focus follows the panel: onto Close when it opens, back to the round button
   // when it closes (the round button is hidden while the panel is open).

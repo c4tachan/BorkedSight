@@ -189,6 +189,23 @@ class JoystickTest(unittest.TestCase):
         self.assertIn("J('joyclose').focus(", body)
         self.assertIn("J('joybtn').focus(", body)
 
+    def test_marks_the_page_while_open(self):
+        # The sky page shrinks its bottom panels meanwhile, so the pad fits on a small phone.
+        self.assertIn("document.body.classList.toggle('joy-open', open)", _function(self.script, "toggleJoy"))
+
+    def test_fits_the_visible_screen(self):
+        # iPhone Safari's vh is the height with its toolbars hidden: the panel's top, with the
+        # pad, went off the screen (issue #12). dvh, after a vh line for older browsers.
+        css = PAGE.with_name("joystick.css").read_text(encoding="utf-8")
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        for rule, prop in (("#joy > div", "max-height"), ("#pad", "width")):
+            body = css.split(rule + " {", 1)[1].split("}", 1)[0]
+            values = re.findall(r"(?<![\w-])%s:([^;]*)" % prop, body)
+            self.assertEqual(len(values), 2, rule)
+            self.assertIn("vh", values[0], rule)
+            self.assertNotIn("dvh", values[0], rule)
+            self.assertIn("100dvh - var(--barh)", values[1], rule)
+
     def test_it_never_aborts_on_its_own(self):
         # Each page's Stop does that, after jogEnd(); the joystick only ever sends joystick moves.
         self.assertEqual(re.findall(r"fetch\('([^']+)'", self.script), ["/api/joystick"])
@@ -213,6 +230,16 @@ class SkyPageTest(unittest.TestCase):
     def test_joystick_is_not_inside_the_bottom_panels(self):
         for el in ("joy", "joybtn"):
             self.assertNotIn("bottom", self.page.by_id[el]["parents"], el)
+
+    def test_bottom_panels_shrink_while_the_joystick_is_open(self):
+        # On an iPhone mini the full panels left no room for the pad (issue #12). The info
+        # lines go; the buttons stay: Sync and Calibrate follow centering, and Stop.
+        style = self.html.split("<style>", 1)[1].split("</style>", 1)[0]
+        hidden = re.search(r"((?:body\.joy-open #[\w-]+,\s*)*body\.joy-open #[\w-]+) \{ display:none; \}", style)
+        ids = set(re.findall(r"#([\w-]+)", hidden.group(1)))
+        self.assertEqual(ids, {"selinfo", "scope", "site", "fovs", "credits"})
+        for el in ("goto", "sync", "calib", "abort", "selname", "state"):
+            self.assertFalse(ids & ({el} | set(self.page.by_id[el]["parents"])), el)
 
     def test_stop_ends_a_joystick_drag_before_aborting(self):
         self.assertEqual(self.page.by_id["abort"]["attrs"].get("onclick"), "stopMount()")
