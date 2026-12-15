@@ -24,9 +24,9 @@ below are the ones known to work, along with a few known not to.
 | Handset | **Meade Autostar #497**, firmware **43Eg** (reports "ETX Autostar") | Driven directly with `mount.driver: "lx200-serial"`. See the Autostar section of the README |
 | Handset cable | **Meade #505 Connector Cable Set** | From the handset's serial jack to a DB-9 RS-232 plug |
 | Serial adapter | USB to RS-232 (DB-9) adapter with an **FTDI FT232R** chip | Shows up as `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_...`. FTDI adapters have reliable Linux drivers |
-| Guide camera | **SVBONY SV905C** | INDI driver built by `deploy/pi/install-thirdparty.sh` |
+| Guide camera | **SVBONY SV905C** | INDI driver built by `deploy/pi/install-thirdparty.sh`. Also works with the ready-made Pi image's driver (INDI 2.2), which finds it when it's plugged in while running |
 | Guide scope | **SVBONY SV165** | |
-| Status screen | **Adafruit PiOLED, product 3527** (128×32 SSD1306, I2C address 0x3c) | Plugs onto header pins 1-6. The Waveshare 2.23" OLED HAT (SSD1305, SPI) and generic 128×64 I2C modules (SSD1306 or SH1106) are supported but not yet tested on hardware |
+| Status screen | **Adafruit PiOLED, product 3527** (128×32 SSD1306, I2C address 0x3c) | Plugs onto header pins 1-6. Also works on the ready-made Pi image, whose default settings expect it. Generic 128×64 I2C modules (SSD1306 or SH1106) are supported but not yet tested on hardware |
 | Plate solver | Current **ASTAP command-line** build (aarch64), **D05** database | Installed by `deploy/pi/install-thirdparty.sh` |
 | Star-chart app | **Stellarium Mobile Plus** | Sends J2000 coordinates: set `lx200.epoch` to `"j2000"` |
 
@@ -43,6 +43,15 @@ this:
 | GND | 14 |
 | TX | 10 (GPIO15, RXD) |
 | RX | 8 (GPIO14, TXD) |
+
+## Setup 3: Standalone Raspberry Pi box + EQMod mount + Raspberry Pi camera
+
+| Part | What was used | Notes |
+|---|---|---|
+| Computer | **Raspberry Pi Zero 2 W** | Raspberry Pi OS Lite 64-bit with Debian's INDI 1.9.9, set up with `deploy/pi/setup-pi.sh` |
+| Mount controller | **EQStarPro** (speaks the EQMod protocol) | Through its USB-serial adapter (CP2102 chip) on `/dev/ttyUSB0` at 9600 baud. INDI driver `indi_eqmod_telescope` ("EQMod Mount") connected first time and reports an EQ6 mount. Gotos from the box not yet tested |
+| Guide camera | **Raspberry Pi Camera Module v1** (OV5647, 5 MP, 1.4 µm pixels) or a clone, on the camera ribbon connector | Driver `indi_pylibcamera` 3.3.0, installed by hand from PyPI in a Python venv (no setup script installs it). Set `optics.pixel_size_um` to 1.4. Pictures and the focus loop work (about 6 s a frame at full size); the longest exposure is about 3 s, so frames are shallow and solving isn't reliable yet. The driver froze once, on its very first run. Boxes set up before December 2026 need the boot fix in the README's troubleshooting table |
+| Status screen | **Waveshare 2.23" OLED HAT** (128×32 SSD1305, SPI) | `display.type: "waveshare-2.23"`. Covers the whole header |
 
 ## Choosing a guide camera and scope
 
@@ -70,8 +79,9 @@ Colour and mono guide cameras both work.
 * **Classic Meade LX200** handsets, with the Meade #507 cable
 * Other Raspberry Pi models (3, 4, 5) running Raspberry Pi OS Lite 64-bit
 * Astroberry and other INDI computers in place of StellarMate
-* **ZWO ASI, QHY and Player One** guide cameras, and the **Raspberry Pi camera** (with
-  `indi_libcamera_ccd`). Their INDI drivers are in the ready-made Pi image
+* **ZWO ASI, QHY and Player One** guide cameras, and the **Raspberry Pi camera** with
+  `indi_libcamera_ccd` (Setup 3 used `indi_pylibcamera`). Their INDI drivers are in the
+  ready-made Pi image
 
 If you get BorkedSight working on other hardware, please open an issue or pull request
 to add it here.
