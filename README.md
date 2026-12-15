@@ -170,6 +170,10 @@ on its own: indiserver and BorkedSight start at boot, and with no Ekos around, B
 connects and unparks the mount itself. Location and time come from a GPS and/or the
 star-chart app.
 
+The parts for a Pi Zero 2 W box are on two Amazon shopping lists (see
+[Buying the parts](HARDWARE.md#buying-the-parts-for-a-standalone-box)), and
+[3D-printed cases](#3d-printed-cases) fit them.
+
 ### Ready-made Raspberry Pi image
 
 Each [release](https://github.com/c4tachan/BorkedSight/releases) has a ready-to-flash
@@ -310,6 +314,24 @@ The `display` settings:
 | `bus`, `address` | I2C bus and address, default 1 and `"0x3c"` (some modules use `"0x3d"`) |
 | `spi_device` | SPI device, default `"/dev/spidev0.0"` |
 | `dc_gpio`, `reset_gpio` | For SPI: the BCM GPIO numbers of the data/command and reset lines. Default 24 and 25 for `"waveshare-2.23"`; another SPI screen needs at least `dc_gpio` |
+
+### 3D-printed cases
+
+[Cases/](Cases) has printable cases for the Pi Zero 2 W box, as `.3mf` files that open in any
+slicer. Pick the one for your status screen, and whether the box holds the Innomaker
+Raspberry Pi camera ("With Camera"). The parts are on two Amazon shopping lists: see
+[Buying the parts](HARDWARE.md#buying-the-parts-for-a-standalone-box).
+
+| Folder | Parts |
+|---|---|
+| `Cases/No Camera/PiOled Screen` | `Case.3mf`, `Lid.3mf` |
+| `Cases/No Camera/Waveshare OLED Screen` | `Case.3mf`, `Lid.3mf` |
+| `Cases/With Camera/PiOled Screen` | `Main Case.3mf`, `Front Cover - Small Screen.3mf` |
+| `Cases/With Camera/Waveshare OLED Screen` | `Main Case.3mf`, `Front Cover.3mf` |
+
+Each [release](https://github.com/c4tachan/BorkedSight/releases) also has them as separate
+downloads, named after their folders (`case-With-Camera-PiOled-Screen-Main-Case.3mf`), and
+all together in `BorkedSight-cases-<version>.zip`.
 
 ### Lost mounts and mount type
 

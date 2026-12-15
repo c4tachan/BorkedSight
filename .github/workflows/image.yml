@@ -2,8 +2,8 @@ name: Raspberry Pi image
 
 # Manual run (Actions tab > Raspberry Pi image > Run workflow): the image is a download on
 # the run's page for 14 days. A version tag (git tag v0.1.0 && git push origin v0.1.0):
-# the image is attached to a GitHub release for that tag. Either way the planetarium is
-# built first (planetarium.yml) and installed in the image.
+# the image is attached to a GitHub release for that tag, with the 3D-printable cases from
+# Cases/. Either way the planetarium is built first (planetarium.yml) and installed in the image.
 on:
   workflow_dispatch:
     inputs:
@@ -114,8 +114,27 @@ jobs:
 
           The image has the web page's planetarium (Stellarium Web Engine, AGPL v3, and its sky data).
           \`planetarium.tar.gz\` is the same, for other boxes; see "Planetarium" in the README to install it.
+
+          **Building a box:** the parts are on two Amazon shopping lists, the
+          [BorkedSight Zero base shopping list](https://www.amazon.com/hz/wishlist/ls/2ZAE9EKWPKIS) (buy one of
+          its two screens, not both) and the [Camera list](https://www.amazon.com/hz/wishlist/ls/1SCDNWX8N5EBB)
+          (only for the Innomaker Raspberry Pi camera); see "Buying the parts" in HARDWARE.md. The cases
+          to 3D-print are the \`case-*.3mf\` files, or \`BorkedSight-cases-$GITHUB_REF_NAME.zip\` for all of them;
+          see "3D-printed cases" in the README.
           EOF
           files="BorkedSight-$GITHUB_REF_NAME.rpi-imager-manifest $NAME.img.xz $NAME.img.xz.sha256"
+          # The 3D-printable cases (Cases/). A release's files can't be in folders, so each is
+          # named after its folders (Cases/With Camera/PiOled Screen/Main Case.3mf:
+          # case-With-Camera-PiOled-Screen-Main-Case.3mf, no spaces for $files), plus one zip
+          # of them all with the folders kept.
+          if [ -d Cases ]; then
+            mkdir -p release-cases
+            find Cases -name '*.3mf' | sort | while IFS= read -r f; do
+              cp "$f" "release-cases/case-$(printf '%s' "${f#Cases/}" | tr -s ' /' '-')"
+            done
+            python3 -m zipfile -c "release-cases/BorkedSight-cases-$GITHUB_REF_NAME.zip" Cases
+            files="$files $(ls release-cases/* | tr '\n' ' ')"
+          fi
           # The planetarium job made the release (it runs first): fill it in. If it didn't,
           # create it; if that fails because it appeared meanwhile, fill it in.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \

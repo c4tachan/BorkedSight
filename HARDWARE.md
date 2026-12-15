@@ -4,6 +4,23 @@ These are the parts BorkedSight has actually been run with, so you can buy the s
 pick close equivalents. Anything INDI supports should work in principle, but the items
 below are the ones known to work, along with a few known not to.
 
+## Buying the parts for a standalone box
+
+Two Amazon shopping lists have the parts for a Raspberry Pi Zero 2 W box:
+
+* **[BorkedSight Zero base shopping list](https://www.amazon.com/hz/wishlist/ls/2ZAE9EKWPKIS)**:
+  everything a box always needs. It has two status screens: buy **one**, not both
+  (see [Status screen](README.md#status-screen) in the README):
+  * the **Adafruit PiOLED**: small, on I2C, plugs onto header pins 1-6 and leaves the rest
+    of the header free (for a GPS module, say)
+  * the **Waveshare 2.23" OLED HAT**: bigger, on SPI, covers the whole header
+* **[Camera list](https://www.amazon.com/hz/wishlist/ls/1SCDNWX8N5EBB)**: only if you want
+  the **Innomaker Raspberry Pi camera** in the box. Pictures work, but its short exposures
+  don't solve reliably yet (see Setup 3 below)
+
+Then print a case for your screen, with or without the camera: see
+[3D-printed cases](README.md#3d-printed-cases) in the README.
+
 ## Setup 1: StellarMate + EQMod mount
 
 | Part | What was used | Notes |
