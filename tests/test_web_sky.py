@@ -291,7 +291,8 @@ class PortsTest(unittest.TestCase):
         ctx = tls.server_context({"https_port": 443}, self.tmp)
         self.assertIsNotNone(ctx)
         key = self.tmp / "tls" / "key.pem"
-        self.assertEqual(os.stat(key).st_mode & 0o077, 0)        # the key is private
+        if os.name != "nt":                                       # Windows has no POSIX modes
+            self.assertEqual(os.stat(key).st_mode & 0o077, 0)    # the key is private
         cert_before = (self.tmp / "tls" / "cert.pem").read_bytes()
         tls.server_context({}, self.tmp)                          # kept, not remade
         self.assertEqual((self.tmp / "tls" / "cert.pem").read_bytes(), cert_before)

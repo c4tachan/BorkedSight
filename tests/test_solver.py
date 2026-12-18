@@ -78,12 +78,12 @@ class AstapCommandTests(unittest.TestCase):
     def astap_args(self, fits: bytes, cfg=None) -> list[str]:
         return self.astap_calls(fits, cfg)[0]
 
-    def astap_calls(self, fits: bytes, cfg=None) -> list[list[str]]:
+    def astap_calls(self, fits: bytes, cfg=None, output=lambda cmd: "No solution found!") -> list[list[str]]:
         calls = []
 
         async def fake_run(cmd, timeout):
             calls.append(cmd)
-            return 1, "No solution found!"
+            return 1, output(cmd)
 
         async def scenario(tmp):
             path = Path(tmp) / "f.fits"
@@ -111,6 +111,16 @@ class AstapCommandTests(unittest.TestCase):
         self.assertEqual(self.attempts(self.astap_calls(_fits_with())), [("8", "0"), ("30", "0")])
         calls = self.astap_calls(_fits_with("BAYERPAT= 'GRBG    '"), {"downsample": 3})
         self.assertEqual(self.attempts(calls), [("8", "3"), ("30", "3")])
+
+    def test_too_few_stars_skips_the_wider_searches_at_that_downsample(self):
+        # Trees or a roof in the picture: a 30 deg search finds no more stars than an 8 deg one.
+        def output(cmd):
+            z = cmd[cmd.index("-z") + 1]
+            return "Only 2 stars found" if z == "1" else "No solution found!  :("
+        calls = self.astap_calls(_fits_with("BAYERPAT= 'GRBG    '"), output=output)
+        self.assertEqual(self.attempts(calls), [("8", "2"), ("8", "1"), ("30", "2")])
+        calls = self.astap_calls(_fits_with(), output=lambda cmd: "1THREAD,Only 0 stars found")
+        self.assertEqual(self.attempts(calls), [("8", "0")])
 
     def test_mono_frames_use_astap_auto(self):
         cmd = self.astap_args(_fits_with())

@@ -410,7 +410,19 @@ and direction at each rate are learned from the handset's own alt/az after every
 (until then, a big nudge aims for 60% of the way, so a wrong guess can't throw the scope
 past the star). If the solve fails (trees, a house, cloud), also after a nudge, or solves
 at an image scale more than 25% off the configured optics (a false match), it presses
-Scroll Down (`:EK68#`) so the handset picks another star. After a nudge that fails it
+Scroll Down (`:EK68#`) so the handset picks another star. Each star gets one picture,
+solved only near where the handset points: no longer exposure and no whole-sky search,
+which take minutes on a Pi Zero. With numpy installed, a picture showing fewer than 5
+stars isn't solved at all (without numpy, ASTAP's "Only N stars found" means the same).
+An empty picture may only mean that the rough start position left the scope short of the
+star, under a roofline the star is above. So (alt-az, with `align_center_stars`) it climbs
+and looks again, only upwards (obstructions and the ground are below), in steps that double
+from about a field of view (1° if the field is unknown), up to 20° in all and not above 80°
+altitude, until a picture solves. That solve says how far the handset's idea of where it
+points is off. Less than half a field: the star was in the empty picture, behind something,
+so another star is asked for. More: the star should be elsewhere, and it's centered from
+there (if that leads back into the obstruction, the solve fails and another star is asked
+for). Nothing needs setting up for the site. After a nudge that fails it
 solves again to see where the scope went. A star that can't be centered (within
 `align_center_iterations` solves, or the handset won't nudge, or the site is unknown) is
 given to the handset only if it's within 1°; otherwise another star is asked for too. It centers on the guide scope's boresight: calibrate it first
@@ -660,7 +672,9 @@ Changing binning is handled automatically.
 Each goto is: slew, then up to `max_iterations` × (settle → expose → solve → correct),
 stopping when the error is below `tolerance_arcsec`. If a solve fails, it retries once with a
 longer exposure. Colour frames are solved with ASTAP downsampling 2× (`-z 2`), falling back to
-no downsampling, which dense Milky Way fields sometimes need.
+no downsampling, which dense Milky Way fields sometimes need. When ASTAP finds too few stars
+to try ("Only 2 stars found"), the wider search radii at that downsampling are skipped: they
+can't find more stars in the same picture.
 
 Pressing an arrow button in the app stops the goto or centering in progress, so the loop
 doesn't fight you. Focus mode keeps running while you nudge.

@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from borkedsight.centering import Controller
+from borkedsight.centering import ALIGN_MIN_STARS, ALIGN_WHOLE_SKY_MIN_STARS, Controller
 from borkedsight.config import load_config
 from borkedsight.devices import DeviceError
 from borkedsight.coords import (alt_az, clamp_dec, j2000_to_jnow, jnow_to_j2000, lst_hours, norm_hours,
@@ -548,8 +548,11 @@ class CenteringTests(unittest.TestCase):
         self._nudgeable_mount()
         answers = []
 
+        first_star = []                               # (exposures, solves) spent on it
+
         async def align(method, progress, at_star):
             answers.append(await at_star("Ctr. CAPELLA Press ENTER"))     # behind a tree
+            first_star.append((len(self.camera.exposures), len(calls)))
             answers.append(await at_star("Ctr. VEGA Press ENTER"))
             return "Alignment Successful"
         self.mount.align = align
@@ -557,7 +560,7 @@ class CenteringTests(unittest.TestCase):
 
         async def solve(path, hint):
             calls.append(hint)
-            if len(calls) <= 4:                       # both exposures, hinted and whole sky
+            if len(calls) == 1:
                 raise SolveError("No solution found!")
             return await real_solve(path, hint)
         self.solver.solve = solve
@@ -569,10 +572,173 @@ class CenteringTests(unittest.TestCase):
             return ctl
         ctl = asyncio.run(scenario())
         self.assertEqual(answers, [False, True])
+        # One picture, solved near the handset's position only: no longer exposure, no
+        # whole-sky search (minutes on a Pi Zero) - the handset has other stars.
+        self.assertEqual(first_star, [(1, 1)])
+        self.assertNotIn(None, calls[:1])
         msgs = [e["msg"] for e in ctl.events]
         self.assertTrue(any("not solved" in m and "another star" in m for m in msgs), msgs)
 
-    def _align_one_star(self):
+    def _count_solves(self):
+        real_solve, calls = self.solver.solve, []
+
+        async def solve(path, hint):
+            calls.append(hint)
+            return await real_solve(path, hint)
+        self.solver.solve = solve
+        return calls
+
+    def test_align_star_with_too_few_stars_is_not_solved_but_looked_for_higher(self):
+        # 2026-12: the handset picked stars behind trees and houses, and each one took
+        # minutes of exposures and whole-sky solves before the next star.
+        star, nudges = self._nudgeable_mount()
+        calls = self._count_solves()
+        with mock.patch("borkedsight.centering.ALIGN_LOOK_UP_MAX_ALT", 100.0):   # the budget alone
+            answers, ctl = self._align_one_star(FakePreviewer(stars=ALIGN_MIN_STARS - 1))
+        self.assertEqual(answers, [False])
+        # Up 1 deg first (field unknown), doubling, at most 20 deg in all: 1 + 2 + 4 + 8.
+        self.assertEqual(nudges, [(1.0, 0.0), (2.0, 0.0), (4.0, 0.0), (8.0, 0.0)])
+        self.assertEqual(len(calls), 1)               # only the check solve after the alignment
+        self.assertEqual(len(self.camera.exposures), 5 + 1)
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any(f"only {ALIGN_MIN_STARS - 1} stars in the picture" in m
+                            and "also up to 15.0 deg higher" in m and "another star" in m for m in msgs), msgs)
+        # Not above 80 deg, where alt-az nudges misbehave: this star is at about 77.5, so 1 deg
+        # up, but not 2 more.
+        alt = alt_az(*star, *self.mount.observer)[0]
+        self.assertTrue(77 < alt <= 79, alt)
+        _, nudges = self._nudgeable_mount()
+        self._align_one_star(FakePreviewer(stars=0))
+        self.assertEqual(nudges, [(1.0, 0.0)])
+
+    def _roof(self, scope_below_star: float, roof_below_star: float):
+        """The handset thinks it's on the star, but the scope points scope_below_star deg
+        lower; pictures below the roofline (roof_below_star deg under the star) are empty.
+        Returns (previewer, nudges)."""
+        star, nudges = self._nudgeable_mount()
+        site = self.mount.observer
+        self.mount.error = (0.0, 0.0)
+        if scope_below_star:
+            asyncio.run(self.mount.nudge_altaz(-scope_below_star, 0.0))
+        truth = self.mount.truth()
+        self.mount.belief = star                       # the handset still thinks it's on the star
+        self.mount.error = ((truth[0] - star[0] + 12) % 24 - 12, truth[1] - star[1])
+        nudges.clear()
+        roof = alt_az(*star, *site)[0] - roof_below_star
+        previewer = FakePreviewer()
+        render = previewer.render
+
+        async def roofed(*args, **kwargs):
+            previewer.stars = 0 if alt_az(*self.mount.truth(), *site)[0] < roof else 12
+            return await render(*args, **kwargs)
+        previewer.render = roofed
+        self.cfg["optics"].update(focal_length_mm=200, pixel_size_um=3.75)   # a 1.03 deg high field
+        return previewer, nudges
+
+    def test_align_takes_another_star_when_the_star_itself_is_behind_the_roof(self):
+        # The handset points where it thinks, but the star is just under the roofline: the
+        # climb finds sky, and the solve there says the star was in the empty picture.
+        previewer, nudges = self._roof(0.0, -0.5)
+        answers, ctl = self._align_one_star(previewer)
+        self.assertEqual(answers, [False])
+        self.assertEqual(len(nudges), 1)              # up once, and not back down into the roof
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("star was in the empty picture, behind something" in m for m in msgs), msgs)
+
+    def test_align_looks_higher_when_the_scope_stopped_under_a_roof(self):
+        # The rough start position left the scope 2 deg under the star, below a roofline the
+        # star itself is just above.
+        previewer, nudges = self._roof(2.0, 1.2)
+        calls = self._count_solves()
+        answers, ctl = self._align_one_star(previewer)
+        self.assertEqual(answers, [True])
+        self.assertAlmostEqual(nudges[0][0], 0.8 * 960 * 3.87 / 3600, places=2)   # 0.8 of the field
+        self.assertEqual(nudges[0][1], 0.0)
+        self.assertEqual(len(calls) - 1, len(self.camera.exposures) - 2)   # the empty picture isn't solved
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("looking 0.8 deg higher" in m for m in msgs), msgs)
+        self.assertTrue(any("should be elsewhere; centering it from here" in m for m in msgs), msgs)
+        self.assertTrue(any(m.startswith("Alignment star 1: centered") for m in msgs), msgs)
+
+    def test_align_searches_the_whole_sky_only_on_a_picture_with_plenty_of_stars(self):
+        # 2026-12-15: the start position was 50 deg off, beyond the hinted radii, and only the
+        # whole-sky search found the scope; a 3-star picture "solved" 70 deg away.
+        real_solve = self.solver.solve
+        for stars, whole_sky in ((ALIGN_WHOLE_SKY_MIN_STARS - 1, False), (ALIGN_WHOLE_SKY_MIN_STARS, True)):
+            self._nudgeable_mount()
+            calls = []
+
+            async def solve(path, hint):
+                calls.append(hint)
+                if hint is not None and len(calls) == 1:        # not near the handset's position
+                    raise SolveError("No solution found!")
+                return await real_solve(path, hint)
+            self.solver.solve = solve
+            answers, ctl = self._align_one_star(FakePreviewer(stars=stars))
+            self.assertEqual(answers, [whole_sky], stars)
+            self.assertEqual(calls[1] is None, whole_sky, (stars, calls))
+
+    def test_align_distrusts_a_solve_that_jumps_away_after_a_nudge(self):
+        _, nudges = self._nudgeable_mount()
+        real_solve, calls = self.solver.solve, []
+
+        async def solve(path, hint):
+            calls.append(hint)
+            if len(calls) == 2:                        # after the first nudge: a false match
+                truth = self.mount.truth()
+                self.mount.error = (self.mount.error[0] + 4.0, self.mount.error[1])
+                try:
+                    return await real_solve(path, hint)
+                finally:
+                    self.mount.point_truly_at(*truth)
+            return await real_solve(path, hint)
+        self.solver.solve = solve
+        answers, ctl = self._align_one_star()
+        self.assertEqual(answers, [False])
+        self.assertEqual(len(nudges), 1)
+        msgs = [e["msg"] for e in ctl.events]
+        self.assertTrue(any("a false match, so not nudging" in m for m in msgs), msgs)
+
+    def test_align_looks_higher_by_the_field_when_astap_finds_too_few_stars(self):
+        # Without numpy the stars aren't counted, and ASTAP's "Only N stars found" is the
+        # empty picture: the climb still starts at about a field (from the optics), not 1 deg.
+        _, nudges = self._nudgeable_mount()
+        self.cfg["optics"].update(focal_length_mm=200, pixel_size_um=3.75)   # a 1.03 deg high field
+        real_solve, calls = self.solver.solve, []
+
+        async def solve(path, hint):
+            calls.append(hint)
+            if len(calls) <= 2:
+                raise SolveError("Only 2 stars found")
+            return await real_solve(path, hint)
+        self.solver.solve = solve
+        with mock.patch("borkedsight.centering.ALIGN_LOOK_UP_MAX_ALT", 100.0):
+            self._align_one_star()
+        fov = 960 * 3.75 / 200 * 206.265 / 3600
+        self.assertAlmostEqual(nudges[0][0], 0.8 * fov, places=2)
+        self.assertAlmostEqual(nudges[1][0], 1.6 * fov, places=2)
+        self.assertNotIn(None, calls[:2])              # no whole-sky search on an empty picture
+
+    def test_align_does_not_look_higher_without_centering(self):
+        _, nudges = self._nudgeable_mount()
+        self.cfg["mount"]["align_center_stars"] = False
+        answers, ctl = self._align_one_star(FakePreviewer(stars=0))
+        self.assertEqual(answers, [False])
+        self.assertEqual(nudges, [])
+        self.assertEqual(len(self.camera.exposures), 1 + 1)
+
+    def test_align_star_with_enough_stars_is_counted_once_per_picture(self):
+        _, nudges = self._nudgeable_mount()
+        previewer = FakePreviewer(stars=ALIGN_MIN_STARS)
+        answers, ctl = self._align_one_star(previewer)
+        self.assertEqual(answers, [True])
+        self.assertGreaterEqual(len(nudges), 1)
+        measured = [c for c in previewer.calls if c["measure"]]
+        self.assertEqual(len(measured), len(self.camera.exposures))
+        self.assertIsNotNone(previewer.calls[-1]["wcs"])           # the solved frame is drawn
+        self.assertEqual(ctl.frame["stars"], ALIGN_MIN_STARS)
+
+    def _align_one_star(self, previewer=None):
         """Runs an alignment that offers one star; returns (the answer for it, controller)."""
         answers = []
 
@@ -582,7 +748,7 @@ class CenteringTests(unittest.TestCase):
         self.mount.align = align
 
         async def scenario():
-            ctl = self.make_controller()
+            ctl = self.make_controller(previewer)
             self.assertIsNone(ctl.align())
             await self.finish(ctl)
             return ctl
