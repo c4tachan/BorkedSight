@@ -215,9 +215,13 @@ Each [release](https://github.com/c4tachan/BorkedSight/releases) has a ready-to-
 image for 64-bit Raspberry Pis (Zero 2 W, 3, 4, 5). It's Raspberry Pi OS Lite with
 everything below already installed:
 
-* INDI 2.2 built from source, with drivers for EQMod mounts, Meade LX200/Autostar, GPSD,
-  and SVBONY, ZWO ASI, QHY, Player One and Raspberry Pi cameras. Only the SVBONY camera
-  has been tested with BorkedSight (see [HARDWARE.md](HARDWARE.md))
+* INDI 2.2 built from source, with all of INDI's own mount drivers (Meade LX200/Autostar,
+  Celestron NexStar handsets, Sky-Watcher SynScan, AZ-GTi and Star Adventurer GTi, iOptron,
+  Losmandy Gemini, OnStep, ZWO AM5 and more), EQMod, GPSD, and the SVBONY, ZWO ASI, QHY,
+  Player One and Raspberry Pi camera drivers. Not included: other cameras' drivers (DSLRs,
+  ToupTek-based cameras such as Altair and Omegon, Starlight Xpress, Atik and so on) and
+  Celestron's AUX-port driver (a NexStar handset on its serial port works). Tested with
+  BorkedSight: see [HARDWARE.md](HARDWARE.md)
 * ASTAP with the D05 star database
 * BorkedSight in `/opt/borkedsight`, running as the `_borkedsight` system user, plus the
   GPS, status screen and hotspot setup from `setup-pi.sh`
