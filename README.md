@@ -1,22 +1,27 @@
 # BorkedSight
 
-*Bringing easy plate solving to visual observations.*
+*Spend less time searching and more time looking,*
+*bringing easy plate solving to visual observations.*
 
-Pick a target in your star-chart app; the mount slews there, the **guide camera** takes a
-frame, it's plate-solved, and the mount corrects until the target is centered in the **main
-scope**. That works even with only an eyepiece in the main scope.
+Pick a target on the built-in sky chart in your phone's browser, or in your star-chart app;
+the mount slews there, the **guide camera** takes a frame, it's plate-solved, and the mount
+corrects until the target is centered in the **main scope**. That works even with only an
+eyepiece in the main scope.
 
 The guide scope doesn't need to be aligned with the main scope (your finder's sight can be
 thoroughly borked). A one-time calibration learns where the main scope points within the
 guide-camera image.
 
-* **Any LX200 star-chart app.** BorkedSight looks like an ordinary Meade LX200 mount over
-  Wi-Fi, so Stellarium Mobile Plus, SkySafari Plus/Pro and similar apps can drive it. Their
-  reticle shows where the main scope *actually* points, according to the last solve.
+* **Built-in sky chart.** The box's web page is a [planetarium](#planetarium): search or
+  tap a target and press GoTo. It works offline, in any phone's browser, so there's no app
+  to buy or install.
+* **Or any LX200 star-chart app.** BorkedSight looks like an ordinary Meade LX200 mount over
+  Wi-Fi, so Stellarium Mobile Plus, SkySafari Plus/Pro and similar apps can drive it too.
+  Their reticle shows where the main scope *actually* points, according to the last solve.
 * **Plain INDI.** It's an ordinary INDI client: StellarMate, Astroberry, or any computer
   running `indiserver`. Ekos and other clients can stay connected alongside it.
 * **Pure Python 3.10+ standard library.** Nothing to compile. Plate solving uses ASTAP
-  (or astrometry.net).
+  (or astrometry.net). The Raspberry Pi image comes with all of it installed.
 
 [HARDWARE.md](HARDWARE.md) lists the tested hardware with part numbers.
 
@@ -29,12 +34,28 @@ Browser (phone) ─────http(s) :80/:443───────▶ │ cont
 
 ## Requirements
 
-BorkedSight drives an INDI setup that something else has started. Today that's typically
-your StellarMate/Ekos equipment profile:
+The [ready-made Raspberry Pi image](#ready-made-raspberry-pi-image) has everything
+BorkedSight needs: INDI and its drivers, ASTAP with a star database, numpy and Pillow for
+the image preview, and the [planetarium](#planetarium). There's nothing else to install:
+flash it, pick the mount and camera, and set the guide scope's focal length. Only the
+planetarium's sky photos are left out, and phones with internet load them online. You
+don't need a star-chart app either: a phone's browser is enough, for the sky chart and
+the control page.
 
-* `indiserver` running with the mount and guide-camera drivers
-* the mount's site location and time set (Ekos does this when it connects the mount)
-* ASTAP with a star database (see below)
+On another machine, you provide these (the [Linux PC](#install-on-a-linux-pc-ubuntu-debian-mint)
+and [Pi OS Lite](#setting-up-a-pi-yourself) setup scripts install all but the planetarium):
+
+* `indiserver` running with the mount's driver. BorkedSight starts the camera's (see
+  [Choosing the guide camera](#choosing-the-guide-camera)); under Ekos, your equipment
+  profile starts both
+* ASTAP with a star database (see [Plate solver](#plate-solver))
+* optionally numpy and Pillow, for the image preview on the web page
+* optionally the [planetarium](#planetarium) (`tools/install-planetarium.sh`), to pick
+  targets without a star-chart app
+
+Either way, the mount needs its site location and time: on a standalone box from a GPS,
+the phone that opens the planetarium, or a star-chart app; under Ekos, from Ekos when it
+connects the mount.
 
 BorkedSight connects the mount at startup, again whenever it drops off (a driver restart or
 a power cycle), and unparks it each time. A mount you disconnect on purpose (Disconnect in
@@ -65,6 +86,9 @@ You use it at your own risk (see [LICENSE](LICENSE)).
 
 ## Install (example: StellarMate)
 
+This is for a computer you already have. On a Raspberry Pi, the
+[ready-made image](#ready-made-raspberry-pi-image) needs none of it.
+
 ```bash
 # from your PC (StellarMate OS's SSH may listen on port 5624 rather than 22)
 git archive --format=tar HEAD | ssh -p 5624 stellarmate@stellarmate.local \
@@ -84,7 +108,8 @@ only has StellarMate's own package repo, which doesn't include them, so use pip 
 python3 -m pip install --user --break-system-packages numpy pillow
 ```
 
-On Debian-based systems use `sudo apt install python3-numpy python3-pil`.
+On Debian-based systems use `sudo apt install python3-numpy python3-pil` (the Linux PC and
+Pi setup scripts already do).
 
 ### Plate solver
 
@@ -560,7 +585,9 @@ true field is its apparent field × its focal length ÷ the telescope's focal le
 
 ## Connect your star-chart app
 
-Add a telescope in the app's telescope-control settings:
+This is optional: the [planetarium](#planetarium) on the box's web page picks targets
+without an app. To use an app as well, add a telescope in the app's telescope-control
+settings:
 
 * Mount type / protocol: **Meade LX200** (classic or Autostar)
 * Connection: **Wi-Fi / network**, host = the INDI computer's IP, port **4030**
