@@ -109,6 +109,14 @@ class _ScaleMemory:
 
 
 _ASTAP_PROGRESS = re.compile(r"(?<![^,\s])(?:\d*THREADS?|\d+d),")
+# ASTAP found too few stars in the picture to try ("Only 2 stars found"): a wider search
+# finds no more of them, only another downsample might.
+_ASTAP_TOO_FEW_STARS = re.compile(r"\bonly \d+ stars? found|\bnot enough stars", re.IGNORECASE)
+
+
+def says_too_few_stars(message: str) -> bool:
+    """A solver failure that means "(almost) no stars in the picture", not "no match"."""
+    return bool(_ASTAP_TOO_FEW_STARS.search(message))
 
 
 def _astap_message(out: str) -> str:
@@ -138,7 +146,10 @@ class AstapSolver(_ScaleMemory):
             # A whole-sky miss is slow (20 s on a Pi Zero 2), so start with what worked there.
             steps = steps[::-1]
         attempts = [(r, z) for r in radii for z in steps]
+        too_few = set()                     # downsample factors that left too few stars
         for radius, z in attempts:
+            if z in too_few:
+                continue
             ini = fits_path.with_suffix(".ini")
             wcs_file = fits_path.with_suffix(".wcs")
             for f in (ini, wcs_file):
@@ -163,6 +174,8 @@ class AstapSolver(_ScaleMemory):
                 return SolveResult(result, time.monotonic() - start)
             last = _astap_message(out) or f"exit code {code}"
             log.info("ASTAP: no solution at radius %s deg, downsample %s (%s)", radius, z, last)
+            if says_too_few_stars(last):
+                too_few.add(z)
         raise self._fail(last, fov)
 
     def _downsample_steps(self, header: dict) -> list[int]:

@@ -45,7 +45,7 @@ from pathlib import Path
 
 from .coords import (alt_az, clamp_dec, format_dec, format_ra, j2000_to_jnow, jnow_to_j2000,
                      norm_hours, separation_deg, wrap_hours, zenith_position_angle)
-from .solver import SolveError, image_fov_deg
+from .solver import SolveError, image_fov_deg, says_too_few_stars
 from .wcs import TanWcs, read_fits_header_bytes
 
 log = logging.getLogger(__name__)
@@ -73,6 +73,40 @@ SYNC_SCALE_TOLERANCE = 0.1
 # centering gives up isn't given to the handset: another star is asked for instead.
 ALIGN_SCALE_TOLERANCE = 0.25
 ALIGN_ACCEPT_DEG = 1.0
+# An alignment star costs one picture: if it shows fewer stars than this (counted with numpy,
+# before solving), the scope is looking at trees, a roof or cloud and the handset is asked for
+# another star at once. Nor does a failed solve there get a longer exposure or a whole-sky
+# search (minutes on a Pi Zero): the handset has other stars.
+ALIGN_MIN_STARS = 5
+# A whole-sky search finds the scope when the start position was far off (2026-12-15: 50 deg,
+# beyond the hinted radii), but on a sparse picture it can "solve" anywhere (that night a
+# 3-star frame gave a match 70 deg off, and the scope was nudged 81 deg). At an alignment star
+# it's tried only on a picture with at least this many stars (counted with numpy).
+ALIGN_WHOLE_SKY_MIN_STARS = 15
+# A nudge brings the star closer: a solve after it that has the scope this much further off
+# (deg, and twice as far as before) is a false match, not where the scope went.
+ALIGN_JUMP_DEG = 5.0
+# A rough start position (tube not quite level, not quite facing north) can leave the scope
+# short of the star, under a roofline the star itself is above. So an empty picture isn't the
+# end of a star: the scope climbs (only up: obstructions and the ground are below) in steps
+# that double, starting at about a field of view (1 deg if the field is unknown, clamped to
+# ALIGN_LOOK_UP_STEP_DEG), up to ALIGN_LOOK_UP_DEG in all, until a picture solves. That solve
+# says how far the handset's idea of where it points is off. If less than half a field, the star
+# was in the empty picture, so it's behind something: another star. Otherwise it's centered
+# from there.
+ALIGN_LOOK_UP_DEG = 20.0
+ALIGN_LOOK_UP_STEP_DEG = (0.5, 2.0)
+ALIGN_LOOK_UP_MAX_ALT = 80.0        # no higher than this: near the zenith alt-az nudges misbehave
+ALIGN_HIDDEN_DEG = 0.5              # "half a field" when the field is unknown
+
+
+class TooFewStars(SolveError):
+    """The picture shows (almost) no stars: something is in the way, or cloud."""
+
+    def __init__(self, message: str, fov_deg: float | None = None):
+        super().__init__(message)
+        self.fov_deg = fov_deg
+
 
 UNSET_HELP = "the mount reports no position (RA 0, Dec 0): align it, or use Solve here"
 
@@ -716,22 +750,64 @@ class Controller:
                        f"handset, so asking it for another star", logging.WARNING)
             return False
 
+        async def look() -> Measurement:
+            m = await self._measure(allow_lost=True, quick=True)
+            # Only against a configured guide scope: a FITS FOCALLEN is often the
+            # main scope's (Ekos), which every solve would disagree with
+            scale = self._scale_error(m) if self.cfg["optics"].get("focal_length_mm") else None
+            if scale is not None and scale > ALIGN_SCALE_TOLERANCE:
+                raise SolveError(f"the image scale is {scale * 100:.0f}% off the configured "
+                                 f"optics, so it's a false match (if every star says so, "
+                                 f"check optics.focal_length_mm)")
+            return m
+
+        async def first_look(star) -> tuple[Measurement, float, float | None]:
+            """look(), and while the picture is (almost) empty, climb and look again: the
+            handset may have stopped short, under a roofline. Returns the measurement, how far
+            it climbed (deg) and the field's height (deg, None if unknown)."""
+            climbed, step, fov = 0.0, None, None
+            site = self.mount.site()
+            alt = alt_az(*star, *site)[0] if site and star and star[0] is not None else None
+            while True:
+                try:
+                    return await look(), climbed, fov
+                except SolveError as e:
+                    if not center or not (isinstance(e, TooFewStars) or says_too_few_stars(str(e))):
+                        raise
+                    fov = getattr(e, "fov_deg", None) or fov
+                    if step is None:
+                        step = min(max(0.8 * fov, ALIGN_LOOK_UP_STEP_DEG[0]),
+                                   ALIGN_LOOK_UP_STEP_DEG[1]) if fov else 1.0
+                    else:
+                        step *= 2
+                    if climbed + step > ALIGN_LOOK_UP_DEG + 1e-6 \
+                            or (alt is not None and alt + climbed + step > ALIGN_LOOK_UP_MAX_ALT):
+                        if climbed:
+                            raise SolveError(f"{e}, also up to {climbed:.1f} deg higher") from None
+                        raise
+                    self.event(f"Alignment star {stars}: {e}; looking {step:.1f} deg higher for "
+                               f"stars to solve")
+                self._set("aligning", f"star {stars}: nothing in view; looking higher", "moving")
+                moved = await self.mount.nudge_altaz(step, 0.0)
+                # A first big nudge at an unlearned rate aims short on purpose: count what it did.
+                climbed += moved[0] if moved and moved[0] else step     # 0: the handset didn't say
+                self._last_motion = time.monotonic()
+                await asyncio.sleep(settle)
+
         async def center_star(text: str) -> bool:
             star = self.mount.position()
             nudge_failed = 0                   # failed nudges in a row
             nudge_error = None
+            prev_off = None                    # deg off at the last solve
             for i in range(1, max_iter + 1):
                 self._set("aligning", f"star {stars}: solving" + (f" ({i}/{max_iter})" if center else ""),
                           "solving")
+                climbed = 0.0
                 try:
-                    m = await self._measure(allow_lost=True)
-                    # Only against a configured guide scope: a FITS FOCALLEN is often the
-                    # main scope's (Ekos), which every solve would disagree with
-                    scale = self._scale_error(m) if self.cfg["optics"].get("focal_length_mm") else None
-                    if scale is not None and scale > ALIGN_SCALE_TOLERANCE:
-                        raise SolveError(f"the image scale is {scale * 100:.0f}% off the configured "
-                                         f"optics, so it's a false match (if every star says so, "
-                                         f"check optics.focal_length_mm)")
+                    if i == 1:
+                        m, climbed, fov = await first_look(star)
+                    else:
+                        m = await look()
                 except (SolveError, RuntimeError, OSError, asyncio.TimeoutError) as e:
                     if i > 1:
                         # After a nudge nobody knows where the scope points (into the trees?):
@@ -747,7 +823,31 @@ class Controller:
                                f"{format_dec(m.actual[1])}; the handset didn't say where the star is")
                     return True
                 off = separation_deg(*m.actual, *star)
-                if i == 1:
+                if i > 1 and prev_off is not None and off > max(2 * prev_off, prev_off + ALIGN_JUMP_DEG):
+                    self.event(f"Alignment star {stars}: a solve after the nudge has the scope "
+                               f"{off:.1f} deg off, after {prev_off:.1f} before it: a false match, "
+                               f"so not nudging; asking the handset for another star", logging.WARNING)
+                    return False
+                prev_off = off
+                if i == 1 and climbed:
+                    # How far the handset's idea of where it points is off; the climb doesn't
+                    # change that, as the handset counts the nudges too. Its position as of
+                    # now, after the exposure and solve: a serial handset's is polled, and may
+                    # not have caught up with the nudge when the exposure started. Tracking
+                    # keeps it on the same RA/Dec meanwhile.
+                    now = self.mount.position()
+                    error = separation_deg(*m.actual, *(now if now and now[0] is not None else m.mount))
+                    hidden = fov / 2 if fov else ALIGN_HIDDEN_DEG
+                    if error < hidden:
+                        self.event(f"Alignment star {stars}: stars {climbed:.1f} deg higher, and the "
+                                   f"handset points within {error:.2f} deg of where it thinks, so the "
+                                   f"star was in the empty picture, behind something; asking the "
+                                   f"handset for another star", logging.WARNING)
+                        return False
+                    self.event(f"Alignment star {stars}: stars {climbed:.1f} deg higher; the handset "
+                               f"points {error:.2f} deg off where it thinks, so the star should be "
+                               f"elsewhere; centering it from here ({text})")
+                elif i == 1:
                     self.event(f"Alignment star {stars}: the scope is {off:.2f} deg from where the "
                                f"handset thinks ({text})")
                 if not center:
@@ -931,9 +1031,13 @@ class Controller:
         self._record(m, ref, 0.0, 0)
         await self._show_frame(m.fits, m.exposure_s, m.wcs, ref, boresight_px=(x, y), keep_stats=True)
 
-    async def _measure(self, allow_lost: bool = False) -> Measurement:
+    async def _measure(self, allow_lost: bool = False, quick: bool = False) -> Measurement:
         """Expose and solve. allow_lost: search the whole sky if the mount's position is unset
-        or no help, returning a Measurement marked lost (and storing no pointing offset)."""
+        or no help, returning a Measurement marked lost (and storing no pointing offset).
+
+        quick (alignment stars): one picture, given up on at once if it shows fewer than
+        ALIGN_MIN_STARS stars, with no longer exposure, and searched over the whole sky only
+        if it shows at least ALIGN_WHOLE_SKY_MIN_STARS."""
         mount_pos = self.mount.position()
         if mount_pos is None or mount_pos[0] is None:
             raise RuntimeError("mount position unknown (is the mount connected?)")
@@ -941,7 +1045,9 @@ class Controller:
         if unset and not allow_lost:
             raise RuntimeError(UNSET_HELP)
         exposure = float(self.cfg["camera"].get("exposure_s", 2.0))
-        attempts = [exposure, exposure * float(self.cfg["centering"].get("retry_exposure_factor", 2.5))]
+        attempts = [exposure]
+        if not quick:
+            attempts.append(exposure * float(self.cfg["centering"].get("retry_exposure_factor", 2.5)))
         last_err: Exception | None = None
         for n, exp in enumerate(attempts):
             self.phase = "exposing"
@@ -950,6 +1056,13 @@ class Controller:
             path.write_bytes(fits)
             header, _ = read_fits_header_bytes(fits)
             width, height = int(header["NAXIS1"]), int(header["NAXIS2"])
+            counted = None                  # stars counted before solving
+            if quick and self.previewer:
+                counted = (await self._show_frame(fits, exp)).get("stars")
+                if counted is not None and counted < ALIGN_MIN_STARS:
+                    raise TooFewStars(f"only {counted} stars in the picture, too few to solve (trees, "
+                                      f"a roof, cloud, dew or far out of focus?)",
+                                      image_fov_deg(header, self.cfg["optics"]))
             hint = None if unset else jnow_to_j2000(*self._believed(mount_pos))
             lost = unset
             self._set(self.state, f"solving ({width}x{height}, {exp:g} s{', whole sky' if unset else ''})",
@@ -958,7 +1071,8 @@ class Controller:
                 try:
                     res = await self.solver.solve(path, hint)
                 except SolveError:
-                    if unset or not allow_lost or n + 1 < len(attempts):
+                    sparse = quick and (counted is None or counted < ALIGN_WHOLE_SKY_MIN_STARS)
+                    if unset or not allow_lost or sparse or n + 1 < len(attempts):
                         raise
                     self._set(self.state, "not near the mount's position; searching the whole sky",
                               "solving whole sky")
@@ -966,7 +1080,7 @@ class Controller:
                     lost = True
             except SolveError as e:
                 last_err = e
-                stats = await self._show_frame(fits, exp)
+                stats = {"stars": counted} if counted is not None else await self._show_frame(fits, exp)
                 if "stars" in stats:
                     e = SolveError(f"{e} ({stats['stars']} stars detected)")
                     last_err = e
@@ -980,8 +1094,13 @@ class Controller:
                 self.offsets[self.pier_key()] = (wrap_hours(actual[0] - mount_pos[0]), actual[1] - mount_pos[1])
             m = Measurement(actual, mount_pos, res.wcs, width, height, (bx, by), res.elapsed_s, path, fits, exp,
                             lost)
-            await self._show_frame(fits, exp, res.wcs, self.target, boresight_px=(bx, by))
+            await self._show_frame(fits, exp, res.wcs, self.target, boresight_px=(bx, by),
+                                   keep_stats=counted is not None)
             return m
+        if quick and says_too_few_stars(str(last_err)):
+            # Stars not counted (no numpy), but ASTAP says the same: the field goes with it,
+            # for how far to look higher.
+            raise TooFewStars(str(last_err), image_fov_deg(header, self.cfg["optics"]))
         raise SolveError(str(last_err))
 
     def _believed(self, mount_pos: tuple[float, float]) -> tuple[float, float]:
