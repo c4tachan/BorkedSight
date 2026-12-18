@@ -26,7 +26,8 @@ Then print a case for your screen, with or without the camera: see
 | Part | What was used | Notes |
 |---|---|---|
 | Computer | **StellarMate OS** on a self-built x86_64 PC (not a Raspberry Pi or StellarMate's own hardware) | INDI and KStars come from StellarMate's Flatpak. SSH is on port 5624 |
-| Mount | **Meade LX80**, converted to EQMod control | INDI driver `indi_eqmod_telescope` ("EQMod Mount"). Any EQMod-compatible mount (Sky-Watcher EQ5/HEQ5/EQ6 GoTo, AZ-EQ6, and so on) uses the same driver |
+| Telescope | **Meade LX80** optical tube: 8" f/10 SCT, 2032 mm | Gotos put objects in a 4.5 mm eyepiece (about 450×) |
+| Mount | **Bresser EXOS-2**, converted to EQMod control with an **EQStarPro** | INDI driver `indi_eqmod_telescope` ("EQMod Mount"). Any EQMod-compatible mount (Sky-Watcher EQ5/HEQ5/EQ6 GoTo, AZ-EQ6, and so on) uses the same driver |
 | Guide camera | **SVBONY SV905C** (colour, 1280×960, 3.75 µm pixels, USB 2.0) | INDI driver `indi_svbony_ccd` ("SVBONY CCD SV905C") |
 | Guide scope | **SVBONY SV165** (30 mm, nominal 120 mm focal length) | Plate solving measured about 128 mm. Use the solved value for `optics.focal_length_mm` |
 | Plate solver | ASTAP with the **D50** star database | See the README for installing the database on StellarMate OS |
