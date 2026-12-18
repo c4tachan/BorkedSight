@@ -25,6 +25,16 @@ guide-camera image.
 
 [HARDWARE.md](HARDWARE.md) lists the tested hardware with part numbers.
 
+<p>
+  <img src="docs/screenshots/sky-phone-m42.png" width="200" alt="Sky chart on a phone, M42 selected, with GoTo, Sync and Calibrate buttons">
+  <img src="docs/screenshots/control-phone.png" width="200" alt="Control page: M33 centered to 231 arcseconds after 2 solves">
+  <img src="docs/screenshots/camera-phone.png" width="200" alt="Camera page: the last guide-camera frame, 62 stars, solved">
+  <img src="docs/screenshots/joystick-phone.png" width="200" alt="The pop-up joystick">
+</p>
+
+*The sky chart, a centered goto, the guide camera's last frame and the joystick, in night
+mode. More in [docs/screenshots](docs/screenshots).*
+
 ```
 Star-chart app ─────LX200 / Wi-Fi :4030────▶ BorkedSight ──INDI :7624──▶ indiserver
                                               │                            ├─ mount (e.g. EQMod)
@@ -452,6 +462,8 @@ versions, so BorkedSight looks them up each time.
 equatorial), solver, centering, the standalone options and so on. Read the hint
 under each setting; settings that differ from the default say what the default is.
 
+<img src="docs/screenshots/settings-desktop.png" width="600" alt="The settings page: saved profiles, guide scope and main scope">
+
 * **Save** writes `config.json`. Settings take effect when BorkedSight restarts: **Save +
   restart** does both, and a banner offers a restart when the saved settings differ from the
   running ones. Restarting doesn't move the mount, and it's refused while a goto, centering,
@@ -510,6 +522,8 @@ by [Stellarium Web Engine](https://github.com/Stellarium/stellarium-web-engine).
 at `http://<box>/sky` (**Sky** on the other pages). The control page, with its Goto,
 Calibrate, Camera and Log tabs, is at `http://<box>/control` (**◀ Control**). On a box
 without the planetarium installed, the box's address opens the control page.
+
+<img src="docs/screenshots/sky-desktop-m31.png" width="600" alt="The planetarium on a desktop browser, M31 selected">
 
 * Drag to look around, pinch to zoom, tap a star, planet or deep-sky object to select it.
   **Search** finds objects by name (Vega, Jupiter, M31, NGC 7000), offline.

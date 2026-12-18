@@ -15,8 +15,8 @@ Two Amazon shopping lists have the parts for a Raspberry Pi Zero 2 W box:
     of the header free (for a GPS module, say)
   * the **Waveshare 2.23" OLED HAT**: bigger, on SPI, covers the whole header
 * **[Camera list](https://www.amazon.com/hz/wishlist/ls/1SCDNWX8N5EBB)**: only if you want
-  the **Innomaker Raspberry Pi camera** in the box. Pictures work, but its short exposures
-  don't solve reliably yet (see Setup 3 below)
+  the **Innomaker Raspberry Pi camera** in the box. It solves and centers with 2 s
+  exposures (see Setup 3 below)
 
 Then print a case for your screen, with or without the camera: see
 [3D-printed cases](README.md#3d-printed-cases) in the README.
@@ -66,8 +66,9 @@ this:
 | Part | What was used | Notes |
 |---|---|---|
 | Computer | **Raspberry Pi Zero 2 W** | Raspberry Pi OS Lite 64-bit with Debian's INDI 1.9.9, set up with `deploy/pi/setup-pi.sh` |
-| Mount controller | **EQStarPro** (speaks the EQMod protocol) | Through its USB-serial adapter (CP2102 chip) on `/dev/ttyUSB0` at 9600 baud. INDI driver `indi_eqmod_telescope` ("EQMod Mount") connected first time and reports an EQ6 mount. Gotos from the box not yet tested |
-| Guide camera | **Raspberry Pi Camera Module v1** (OV5647, 5 MP, 1.4 µm pixels) or a clone, on the camera ribbon connector | Driver `indi_pylibcamera` 3.3.0, installed by hand from PyPI in a Python venv (no setup script installs it). Set `optics.pixel_size_um` to 1.4. Pictures and the focus loop work (about 6 s a frame at full size); the longest exposure is about 3 s, so frames are shallow and solving isn't reliable yet. The driver froze once, on its very first run. Boxes set up before December 2026 need the boot fix in the README's troubleshooting table |
+| Mount controller | **EQStarPro** (speaks the EQMod protocol) on a **Bresser EXOS-2** | Through its USB-serial adapter (CP2102 chip) on `/dev/ttyUSB0` at 9600 baud. INDI driver `indi_eqmod_telescope` ("EQMod Mount") connected first time and reports an EQ6 mount. Gotos and centering work: one evening it centered Saturn, the Pleiades, Uranus, the Double Cluster and M33, each in 2 solves |
+| Guide camera | **Raspberry Pi Camera Module v1** (OV5647, 5 MP, 1.4 µm pixels) or a clone, on the camera ribbon connector | Driver `indi_pylibcamera` 3.3.0, installed by hand from PyPI in a Python venv (no setup script installs it). Set `optics.pixel_size_um` to 1.4. Pictures and the focus loop work (about 6 s a frame at full size). The longest exposure is about 3 s, but 2 s is enough: full-size frames showed 60-140 stars and solved in about 3.5 s. The driver froze once, on its very first run. Boxes set up before December 2026 need the boot fix in the README's troubleshooting table |
+| Guide optics | A **25 mm** focal length lens on the camera | 11.6″ per pixel, a field of about 8.4° × 6.3°. Solves with the **D05** database. Set `optics.focal_length_mm` to 25 and `camera.exposure_s` to 2 |
 | Status screen | **Waveshare 2.23" OLED HAT** (128×32 SSD1305, SPI) | `display.type: "waveshare-2.23"`. Covers the whole header |
 
 ## Choosing a guide camera and scope
